@@ -1,9 +1,17 @@
-# mrrobo
+# MrRobo
+> "Domo arigato, Mr. Roboto!" - Styx.
 
-MrRobo packages the native RoboLab DROID task catalog from Isaac Lab-Arena as Harbor
-tasks. Each wrapper points to the original Arena graph, keeps its DROID joint-position
-controller, and takes success from Arena's episode result. The worker needs an Arena
-checkout with RoboLab and its OpenPI client installed.
+MrRobo packages tasks from Isaac Lab-Arena as Harbor tasks, allowing LLMs to perform
+robotics tasks using the inspect-robots harness. A wrapper points to the original 
+Arena graph, keeps its joint-position controller, and judges success based on Arena's 
+episode result. The worker needs Arena with RoboLab and its OpenPI client 
+installed.
+
+## Status
+
+Partially implemented: native RoboLab DROID task catalog.
+
+To be implemented: custom tasks (EHSBench).
 
 ## Generate and run tasks
 

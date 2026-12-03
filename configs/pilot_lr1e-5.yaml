@@ -1,0 +1,42 @@
+# RL pilot A (Gate 2): 10 steps x 64 episodes
+name: pilot_lr1e-5
+policy_backend: local
+tasks_dir: build/tasks
+out_dir: runs
+seed: 0
+model:
+  base_model: Qwen/Qwen3.5-4B
+  revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+  lora_rank: 32
+  lora_alpha: 32
+sampling:
+  temperature: 1.0
+  max_output_tokens: 256
+  enable_thinking: false
+  max_model_len: 16384
+agent:
+  max_tool_calls: 15
+  image_horizon: null
+  camera_px: 256
+workers:
+  per_gpu: {0: 3, 1: 2}   # provisional: set from week-1 per-instance memory measurements
+  learner_gpu: 1
+  worker_image_digest: null   # fill in with the mrrobo-worker image digest before the run
+pins:
+  mrrobo: 0.1.0
+  inspect-robots: 1.0.0
+  inspect-robots-agent: 0.30.0
+  vllm: 0.34.0
+  isaacsim: 6.2.0.0
+  isaaclab-arena: 0.3.0 (a72262a0f1)
+reward:
+  mode: partial
+  malformed_penalty: 0.05
+train:
+  learning_rate: 1e-05
+  steps: 10
+  groups_per_step: 8
+  group_size: 8
+eval:
+  dev_every_steps: 5
+  dev_episodes: 96

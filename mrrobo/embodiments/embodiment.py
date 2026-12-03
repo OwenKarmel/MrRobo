@@ -1,0 +1,549 @@
+"""inspect-robots ``Embodiment`` over an Isaac Lab-Arena environment with Cartesian control.
+
+Declares a 5-D ``eef_abs_pose`` action ``[x, y, z, yaw, gripper]`` (``ACTION_LABELS``), so the
+unmodified agent policy offers ``move_to``. Each absolute target is converted by the IK layer
+(``ik_layer``) into the native action of ``franka_ik`` (relative differential IK), or of any
+absolute-IK embodiment. Every step also reports partial-credit flags computed from simulator state
+in ``StepResult.info["subtasks"]``; full success is the Arena task's own ``success`` term.
+
+Isaac imports are lazy, as in inspect-robots-isaacsim: constructing the embodiment and reading
+``.info`` work anywhere; ``reset``/``step`` need the Arena runtime and a GPU.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+import tempfile
+from collections.abc import Iterator, Mapping
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from mrrobo.embodiments import geometry as geo
+from mrrobo.embodiments.grasp import footprint, plan_grasp, sample_mesh_surface
+from mrrobo.embodiments.predicates import SubtaskTracker, WorldState
+from mrrobo.embodiments.scene_spec import ACTION_LABELS, SceneSpec
+
+logger = logging.getLogger(__name__)
+
+_ACTIVE_APP: Any | None = None
+SETTLE_STEPS = 15
+"""Minimum steps to settle after reset and jitter."""
+SETTLE_MAX_STEPS = 250
+SETTLE_SPEED = 0.01
+"""Objects count as settled once every one moves slower than this (m/s) for SETTLE_STEPS steps.
+A fixed short settle let a block still be falling when the oracle and the tracker read its pose."""
+SURFACE_SAMPLES = 2000
+EPISODE_LENGTH_S = 3600.0
+"""Arena's own timeout is disabled; inspect-robots' max_steps bounds the episode."""
+
+
+def arena_root() -> Path:
+    """Arena checkout: ``$ARENA_ROOT``, else the installed ``isaaclab_arena`` package's parent."""
+    root = os.environ.get("ARENA_ROOT")
+    if root:
+        return Path(root)
+    import isaaclab_arena
+
+    return Path(isaaclab_arena.__file__).resolve().parent.parent
+
+
+def arena_argv(spec: SceneSpec) -> list[str]:
+    """Arena CLI arguments that build ``spec``'s environment with ``spec.embodiment``."""
+    argv = ["--num_envs", "1", "--enable_cameras"]
+    if spec.arena_env.startswith("spec:"):
+        return argv + ["--env_spec", str(graph_spec_with_embodiment(spec.arena_env, spec.embodiment))]
+    return argv + [spec.arena_env, *spec.arena_args, "--embodiment", spec.embodiment]
+
+
+def graph_spec_with_embodiment(arena_env: str, embodiment: str) -> Path:
+    """Copy of an Arena graph-spec task (``spec:<path under ARENA_ROOT>``) driven by ``embodiment``.
+
+    Resolve the graph before replacing the embodiment. RoboLab defines the DROID arm in an
+    included scene, and Arena rejects duplicate values when it merges the files.
+    """
+    import yaml
+    from isaaclab_arena.environment_spec.arena_env_graph_yaml_loader import load_env_graph_spec_dict
+
+    source = arena_root() / arena_env.removeprefix("spec:")
+    data = load_env_graph_spec_dict(source)
+    entity_id = (data.get("embodiment") or {}).get("id", "robot")
+    data["embodiment"] = {"id": entity_id, "registry_name": embodiment, "params": {}}
+    out = Path(tempfile.mkdtemp(prefix="mrrobo-spec-")) / source.name
+    out.write_text(yaml.safe_dump(data, sort_keys=False))
+    return out
+
+
+class _LazyImages(Mapping[str, np.ndarray]):
+    """Camera frames read from the sensors on first access, and only while still current.
+
+    The rollout keeps every intermediate observation in its record; reading frames lazily means
+    only the observations the agent actually looks at are copied off the GPU.
+    """
+
+    def __init__(self, owner: ArenaEmbodiment, step_id: int):
+        self._owner = owner
+        self._step_id = step_id
+        self._cache: dict[str, np.ndarray] | None = None
+
+    def _frames(self) -> dict[str, np.ndarray]:
+        if self._cache is None:
+            if self._step_id != self._owner._step_id:
+                self._cache = {}
+            else:
+                self._cache = self._owner._read_cameras()
+        return self._cache
+
+    def __getitem__(self, key: str) -> np.ndarray:
+        return self._frames()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._frames())
+
+    def __len__(self) -> int:
+        return len(self._frames())
+
+
+class ArenaEmbodiment:
+    def __init__(
+        self,
+        scene: str | Path | SceneSpec,
+        *,
+        device: str = "cuda:0",
+        headless: bool = True,
+        privileged: bool = False,
+    ) -> None:
+        from inspect_robots import (
+            ActionSemantics,
+            Box,
+            CameraSpec,
+            EmbodimentInfo,
+            ObservationSpace,
+            StateField,
+            StateSpec,
+        )
+
+        self.spec = scene if isinstance(scene, SceneSpec) else SceneSpec.load(scene)
+        self.device = device
+        self.headless = headless
+        self.privileged = privileged
+        low = np.asarray(self.spec.workspace_low, dtype=np.float64)
+        high = np.asarray(self.spec.workspace_high, dtype=np.float64)
+        self.info = EmbodimentInfo(
+            name="mrrobo_franka",
+            action_space=Box(
+                shape=(len(ACTION_LABELS),),
+                low=low,
+                high=high,
+                semantics=ActionSemantics(
+                    control_mode="eef_abs_pose",
+                    rotation_repr="none",
+                    gripper="binary",
+                    frame="base",
+                    dim_labels=ACTION_LABELS,
+                ),
+            ),
+            observation_space=ObservationSpace(
+                cameras=tuple(CameraSpec(c.name, c.px, c.px, 3) for c in self.spec.cameras),
+                state=StateSpec(fields=(StateField("eef_state", (len(ACTION_LABELS),), "m,m,m,rad,1"),)),
+            ),
+            control_hz=self.spec.control_hz,
+            is_simulated=True,
+            capabilities=frozenset({"seedable", "resettable", "privileged_success", "renderable"}),
+            docs=(
+                "Franka Panda over a tabletop. Coordinates are meters in the robot base frame: "
+                "+x away from the robot, +y to the robot's left, +z up. yaw turns the gripper about "
+                "the vertical axis (0 = start orientation). gripper: 0 open, 1 closed. "
+                f"Cameras: {', '.join(c.name for c in self.spec.cameras)}."
+            ),
+            environment_id=f"arena:{self.spec.arena_env}",
+        )
+        self._env: Any | None = None
+        self._env_key: tuple | None = None
+        self._torch: Any | None = None
+        self._amap: Any | None = None
+        self._tracker = SubtaskTracker(self.spec)
+        self._step_id = 0
+        self._env_step = 0
+        self._start_quat_r: np.ndarray | None = None
+        self._finger_heading = 0.0
+        self._table_z = 0.0
+        self._gripper_closed = False
+        self._local_points: dict[str, np.ndarray | None] = {}
+
+    # ------------------------------------------------------------------ Isaac bring-up
+
+    def _ensure_app(self) -> None:
+        global _ACTIVE_APP
+        if _ACTIVE_APP is None:
+            from isaaclab.app import AppLauncher
+
+            _ACTIVE_APP = AppLauncher(headless=self.headless, enable_cameras=True, device=self.device).app
+        import torch
+
+        self._torch = torch
+
+    def set_scene(self, spec: SceneSpec) -> None:
+        """Switch to another task; the Arena env is rebuilt only if its definition changed."""
+        self.spec = spec
+        self._tracker = SubtaskTracker(spec)
+
+    def _ensure_env(self) -> Any:
+        key = (self.spec.arena_env, self.spec.arena_args, self.spec.embodiment)
+        if self._env is not None and self._env_key == key:
+            return self._env
+        self._ensure_app()
+        if self._env is not None:
+            self._env.close()
+            self._env = None
+        from isaaclab_arena_environments.cli import (
+            get_arena_builder_from_cli,
+            get_isaaclab_arena_environments_cli_parser,
+        )
+
+        import mrrobo.embodiments.franka_abs_ik  # noqa: F401  (registers the embodiment with Arena)
+        from mrrobo.embodiments.cameras import add_cameras
+        from mrrobo.embodiments.ik_layer import read_action_map
+
+        argv = arena_argv(self.spec)
+        # Arena's parser reads sys.argv while it is built (graph specs register their override flags).
+        saved, sys.argv = sys.argv, ["mrrobo", *argv]
+        try:
+            args = get_isaaclab_arena_environments_cli_parser().parse_args(argv)
+        finally:
+            sys.argv = saved
+        builder = get_arena_builder_from_cli(args)
+        env_cfg, env_kwargs = builder.build_env_cfg()
+        env_cfg.episode_length_s = EPISODE_LENGTH_S
+        add_cameras(env_cfg, max(c.px for c in self.spec.cameras))
+        env = builder.make_registered(env_cfg=env_cfg, env_kwargs=env_kwargs)
+        self._env, self._env_key, self._amap = env, key, read_action_map(env)
+        self._local_points = {}
+        return env
+
+    # ------------------------------------------------------------------ state readout
+
+    def _scene(self) -> Any:
+        return self._env.unwrapped.scene
+
+    def _scene_key(self, name: str) -> str:
+        if self.spec.arena_env == "pick_and_place_maple_table":
+            args = self.spec.arena_args
+            for flag, entity in (("--pick_up_object", "pick_up_object"), ("--destination_location", "destination_location")):
+                if flag in args and name == args[args.index(flag) + 1]:
+                    return entity
+        return name
+
+    def _entity(self, name: str) -> Any:
+        return self._scene()[self._scene_key(name)]
+
+    def _entity_prim(self, name: str) -> Any:
+        """The entity's rigid-body prim in env 0 (the frame ``root_pos_w``/``root_quat_w`` report)."""
+        import re
+
+        from pxr import Usd, UsdPhysics
+
+        stage = self._env.unwrapped.sim.stage
+        path = self._entity(name).cfg.prim_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0")
+        prim = stage.GetPrimAtPath(path)
+        if not prim.IsValid():
+            prim = next((p for p in stage.Traverse() if re.fullmatch(path, str(p.GetPath()))), None)
+            assert prim is not None, f"no prim matches {path}"
+        for candidate in Usd.PrimRange(prim, Usd.TraverseInstanceProxies()):
+            if candidate.HasAPI(UsdPhysics.RigidBodyAPI):
+                return candidate
+        return prim
+
+    def _surface_points_local(self, name: str) -> np.ndarray | None:
+        """Surface samples of ``name``'s render meshes in its rigid-body frame (cached per env)."""
+        if name in self._local_points:
+            return self._local_points[name]
+        from pxr import Usd, UsdGeom
+
+        points = None
+        try:
+            body = self._entity_prim(name)
+            cache = UsdGeom.XformCache(Usd.TimeCode.Default())
+            world_to_body = cache.GetLocalToWorldTransform(body).RemoveScaleShear().GetInverse()
+            verts, counts, indices = [], [], []
+            offset = 0
+            for prim in Usd.PrimRange(body, Usd.TraverseInstanceProxies()):
+                if not prim.IsA(UsdGeom.Mesh) or UsdGeom.Imageable(prim).ComputePurpose() == UsdGeom.Tokens.guide:
+                    continue
+                mesh = UsdGeom.Mesh(prim)
+                pts = mesh.GetPointsAttr().Get()
+                if pts is None or len(pts) == 0:
+                    continue
+                to_body = np.asarray(cache.GetLocalToWorldTransform(prim) * world_to_body, dtype=np.float64)
+                p = np.asarray(pts, dtype=np.float64)
+                verts.append(np.c_[p, np.ones(len(p))] @ to_body[:, :3])
+                counts.append(np.asarray(mesh.GetFaceVertexCountsAttr().Get(), dtype=np.int64))
+                indices.append(np.asarray(mesh.GetFaceVertexIndicesAttr().Get(), dtype=np.int64) + offset)
+                offset += len(p)
+            if verts:
+                points = sample_mesh_surface(np.concatenate(verts), np.concatenate(counts),
+                                             np.concatenate(indices), SURFACE_SAMPLES, np.random.default_rng(0))
+                lo, hi = points.min(axis=0), points.max(axis=0)
+                logger.info("%s: local bounds %s .. %s (size %s)", name, lo.round(4), hi.round(4), (hi - lo).round(4))
+        except Exception:  # noqa: BLE001  (fall back to the origin-based plan, but say so)
+            logger.exception("could not read the geometry of %s; using its origin", name)
+        self._local_points[name] = points
+        return points
+
+    def _surface_points_r(self, name: str) -> np.ndarray | None:
+        local = self._surface_points_local(name)
+        if local is None:
+            return None
+        pos, quat, _ = self._entity_pose_r(name)
+        return pos + local @ geo.quat_to_matrix(quat).T
+
+    def _box_r(self, name: str) -> geo.Box | None:
+        local = self._surface_points_local(name)
+        if local is None:
+            return None
+        pos, quat, _ = self._entity_pose_r(name)
+        return geo.Box(pos, quat, local.min(axis=0), local.max(axis=0))
+
+    def _root(self) -> tuple[np.ndarray, np.ndarray]:
+        robot = self._scene()["robot"]
+        return geo.to_np(robot.data.root_pos_w)[0], geo.to_np(robot.data.root_quat_w)[0]
+
+    def _tcp_pose_r(self) -> tuple[np.ndarray, np.ndarray]:
+        robot = self._scene()["robot"]
+        body = self._amap.body_name
+        idx = robot.find_bodies(body)[0][0]
+        hand_pos = geo.to_np(robot.data.body_pos_w)[0, idx]
+        hand_quat = geo.to_np(robot.data.body_quat_w)[0, idx]
+        root_pos, root_quat = self._root()
+        tcp_w = geo.tcp_from_hand(hand_pos, hand_quat)
+        pos_r, quat_r = geo.world_to_root(tcp_w, hand_quat, root_pos, root_quat)
+        return pos_r, quat_r
+
+    def _finger_opening(self) -> float:
+        robot = self._scene()["robot"]
+        ids = robot.find_joints("panda_finger.*")[0]
+        return float(geo.to_np(robot.data.joint_pos)[0, ids].sum())
+
+    def _entity_pose_r(self, name: str) -> tuple[np.ndarray, np.ndarray, float]:
+        entity = self._entity(name)
+        root_pos, root_quat = self._root()
+        pos_w = geo.to_np(entity.data.root_pos_w)[0]
+        quat_w = geo.to_np(entity.data.root_quat_w)[0]
+        vel = getattr(entity.data, "root_lin_vel_w", None)
+        speed = float(np.linalg.norm(geo.to_np(vel)[0])) if vel is not None else 0.0
+        pos_r, quat_r = geo.world_to_root(pos_w, quat_w, root_pos, root_quat)
+        return pos_r, quat_r, speed
+
+    def _destination_pos_r(self, goal: Any) -> np.ndarray:
+        """Receptacle ``[x, y, top_z]``: footprint centre and rim height, in the robot frame."""
+        if goal.destination_prim is None:
+            points = self._surface_points_r(goal.destination)
+            if points is None:
+                return self._entity_pose_r(goal.destination)[0]
+            xy, top = footprint(points)
+            return np.array([xy[0], xy[1], top])
+        from pxr import Usd, UsdGeom
+
+        stage = self._env.unwrapped.sim.stage
+        path = goal.destination_prim.replace("{ENV_REGEX_NS}", "/World/envs/env_0")
+        prim = stage.GetPrimAtPath(path)
+        assert prim.IsValid(), f"no prim at {path}"
+        bounds = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_]).ComputeWorldBound(prim)
+        box = bounds.ComputeAlignedRange()
+        center = np.asarray(box.GetMidpoint(), dtype=np.float64)
+        center[2] = box.GetMax()[2]
+        root_pos, root_quat = self._root()
+        return geo.world_to_root(center, None, root_pos, root_quat)[0]
+
+    def _world_state(self) -> WorldState:
+        tcp, _ = self._tcp_pose_r()
+        objects, speeds, dests, boxes = {}, {}, {}, {}
+        for goal in self.spec.goals:
+            pos, _, speed = self._entity_pose_r(goal.object)
+            box = self._box_r(goal.object)
+            objects[goal.object], speeds[goal.object] = (pos if box is None else box.center()), speed
+            if box is not None:
+                boxes[goal.object] = box
+            if goal.destination is not None:
+                dests[goal.destination] = self._destination_pos_r(goal)
+        return WorldState(
+            tcp=tcp,
+            gripper_closed=self._gripper_closed,
+            finger_opening=self._finger_opening(),
+            objects=objects,
+            object_speeds=speeds,
+            destinations=dests,
+            object_boxes=boxes,
+        )
+
+    def _eef_state(self) -> np.ndarray:
+        pos, quat = self._tcp_pose_r()
+        assert self._start_quat_r is not None
+        yaw = geo.wrap_angle(geo.yaw_of(quat) - geo.yaw_of(self._start_quat_r))
+        return np.array([pos[0], pos[1], pos[2], yaw, 1.0 if self._gripper_closed else 0.0])
+
+    def _read_cameras(self) -> dict[str, np.ndarray]:
+        sensors = self._scene().sensors
+        frames = {}
+        for cam in self.spec.cameras:
+            rgb = geo.to_np(sensors[cam.sensor].data.output["rgb"])[0][..., :3]
+            frames[cam.name] = np.clip(rgb, 0, 255).astype(np.uint8)
+        return frames
+
+    def _privileged(self) -> dict[str, Any]:
+        objects = {}
+        for goal in self.spec.goals:
+            pos, quat, _ = self._entity_pose_r(goal.object)
+            rel_yaw = geo.wrap_angle(geo.yaw_of(quat) - geo.yaw_of(self._start_quat_r))
+            objects[goal.object] = {"pos": pos.tolist(), "yaw": rel_yaw}
+            points = self._surface_points_r(goal.object)
+            if points is not None:
+                grasp = plan_grasp(points)
+                objects[goal.object]["grasp"] = {
+                    "center": grasp.center.tolist(),
+                    "yaw": grasp.gripper_yaw(self._finger_heading),
+                    "width": grasp.width,
+                    "top": grasp.top,
+                    "bottom": grasp.bottom,
+                }
+        dests = {g.destination: self._destination_pos_r(g).tolist() for g in self.spec.goals if g.destination}
+        return {"objects": objects, "destinations": dests, "table_z": self._table_z}
+
+    def _observation(self, instruction: str | None) -> Any:
+        from inspect_robots import Observation
+
+        self._step_id += 1
+        extra: dict[str, Any] = {"env_step": self._env_step}
+        if self.privileged:
+            extra["privileged"] = self._privileged()
+        return Observation(
+            images=_LazyImages(self, self._step_id),
+            state={"eef_state": self._eef_state()},
+            instruction=instruction,
+            extra=extra,
+        )
+
+    # ------------------------------------------------------------------ command
+
+    def _native_action(self, target: np.ndarray) -> Any:
+        from mrrobo.embodiments.ik_layer import native_action
+
+        self._gripper_closed = bool(target[4] >= 0.5)
+        tcp_pos, tcp_quat = self._tcp_pose_r()
+        action = native_action(
+            self._amap,
+            np.asarray(target[:3], dtype=np.float64),
+            geo.target_quat(self._start_quat_r, float(target[3])),
+            self._gripper_closed,
+            tcp_pos,
+            tcp_quat,
+        )
+        return self._torch.as_tensor(action, device=self.device).reshape(1, -1)
+
+    def _hold_action(self) -> np.ndarray:
+        state = self._eef_state()
+        state[4] = 1.0 if self._gripper_closed else 0.0
+        return state
+
+    def _randomize(self, seed: int) -> None:
+        """Seeded jitter of the goal objects' and distractors' planar pose."""
+        torch = self._torch
+        rng = np.random.default_rng(seed)
+        names = [g.object for g in self.spec.goals] + list(self.spec.distractors)
+        for name in names:
+            entity = self._entity(name)
+            pose = torch.cat([entity.data.root_pos_w, entity.data.root_quat_w], dim=-1).clone()
+            jitter = rng.uniform(-self.spec.object_xy_jitter, self.spec.object_xy_jitter, size=2)
+            pose[0, 0] += float(jitter[0])
+            pose[0, 1] += float(jitter[1])
+            yaw = rng.uniform(-self.spec.object_yaw_jitter, self.spec.object_yaw_jitter)
+            q = geo.quat_mul(geo.quat_from_yaw(yaw), geo.to_np(pose[0, 3:7]))
+            pose[0, 3:7] = torch.as_tensor(q, dtype=pose.dtype, device=pose.device)
+            entity.write_root_pose_to_sim(pose)
+
+    # ------------------------------------------------------------------ Embodiment protocol
+
+    def reset(self, scene: Any, *, seed: int | None = None) -> Any:
+        env = self._ensure_env()
+        seed = 0 if seed is None else int(seed)
+        env.reset(seed=seed)
+        self._gripper_closed = False
+        _, self._start_quat_r = self._tcp_pose_r()
+        # The fingers slide along the hand's y axis.
+        self._finger_heading = geo.heading(geo.quat_rotate(self._start_quat_r, np.array([0.0, 1.0, 0.0])))
+        self._randomize(seed)
+        self._settle(env)
+        self._env_step = 0
+        state = self._world_state()
+        self._tracker.start(state)
+        bottoms = [self._surface_points_r(g.object) for g in self.spec.goals]
+        if all(b is not None for b in bottoms) and bottoms:
+            self._table_z = float(min(b[:, 2].min() for b in bottoms))
+        else:
+            self._table_z = min(self._tracker.initial_z.values()) - 0.03
+        return self._observation(scene.instruction)
+
+    def _settle(self, env: Any) -> None:
+        """Hold the arm until every jittered object has come to rest."""
+        hold = self._hold_action()
+        names = [g.object for g in self.spec.goals] + list(self.spec.distractors)
+        still = 0
+        for step in range(SETTLE_MAX_STEPS):
+            env.step(self._native_action(hold))
+            slow = all(self._entity_pose_r(n)[2] < SETTLE_SPEED for n in names)
+            still = still + 1 if slow else 0
+            if still >= SETTLE_STEPS and step + 1 >= SETTLE_STEPS:
+                return
+        logger.warning("objects still moving after %d settle steps", SETTLE_MAX_STEPS)
+
+    def step(self, action: Any) -> Any:
+        from inspect_robots import StepResult
+
+        env = self._ensure_env()
+        target = np.clip(
+            np.asarray(action.data, dtype=np.float64),
+            np.asarray(self.spec.workspace_low),
+            np.asarray(self.spec.workspace_high),
+        )
+        _, _, terminated, truncated, _ = env.step(self._native_action(target))
+        self._env_step += 1
+        flags = self._tracker.update(self._world_state())
+        success = self._success(terminated)
+        arena_failure = bool(geo.to_np(terminated).reshape(-1)[0]) and not success
+        return StepResult(
+            observation=self._observation(None),
+            terminated=success or arena_failure,
+            termination_reason="success" if success else ("arena_failure" if arena_failure else None),
+            truncated=bool(geo.to_np(truncated).reshape(-1)[0]),
+            info={"success": success, "subtasks": flags},
+        )
+
+    def _success(self, terminated: Any) -> bool:
+        if self.spec.success != "arena":
+            return self._tracker.done
+        if not bool(geo.to_np(terminated).reshape(-1)[0]):
+            return False
+        manager = self._env.unwrapped.termination_manager
+        assert "success" in manager.active_terms, f"no 'success' term in {manager.active_terms}"
+        return bool(geo.to_np(manager.get_term("success")).reshape(-1)[0])
+
+    def close(self) -> None:
+        global _ACTIVE_APP
+        if self._env is not None:
+            self._env.close()
+            self._env = None
+        if _ACTIVE_APP is not None:
+            _ACTIVE_APP.close()
+            _ACTIVE_APP = None
+
+
+def _flag(value: Any) -> bool:
+    return value if isinstance(value, bool) else str(value).strip().lower() in ("1", "true", "yes")
+
+
+def franka_embodiment(scene: str, *, privileged: Any = False, headless: Any = True, device: str = "cuda:0") -> ArenaEmbodiment:
+    """Registry factory (entry point ``mrrobo_franka``): ``-E scene=<task dir or scene.json>``."""
+    return ArenaEmbodiment(scene, privileged=_flag(privileged), headless=_flag(headless), device=device)

@@ -1,0 +1,10 @@
+.venv/
+.vendor-src/
+__pycache__/
+*.pyc
+runs/
+logs/
+build/
+*.egg-info/
+.scratch/
+.venv-learner/

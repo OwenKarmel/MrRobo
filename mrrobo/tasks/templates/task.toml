@@ -1,0 +1,24 @@
+schema_version = "1.4"
+
+[metadata]
+author_name = "mrrobo"
+category = "robotics"
+tags = ["isaac-lab-arena", "franka", "inspect-robots"]
+arena_env = "$arena_env"
+split = "$split"
+level = $level
+seed_range = [$seed_lo, $seed_hi]
+harbor_seed = $harbor_seed
+max_tool_calls = $max_tool_calls
+
+[verifier]
+timeout_sec = 300.0
+
+[agent]
+timeout_sec = 1800.0
+
+[environment]
+build_timeout_sec = 3600.0
+gpus = 1
+memory_mb = 32768
+cpus = 8

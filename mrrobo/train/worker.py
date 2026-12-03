@@ -1,0 +1,108 @@
+"""Simulator worker: polls the proxy for jobs and runs each as one inspect-robots episode.
+
+Runs inside the Arena runtime (``mrrobo-worker`` image or the Arena venv), pinned to one GPU by
+the launcher. The agent policy is the unmodified inspect-robots agent; its API key is the
+episode key, which is how the proxy files every turn under the right episode.
+
+    python -m mrrobo.train.worker --proxy http://127.0.0.1:8400 --worker-id g0w1
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import tempfile
+import time
+import traceback
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from mrrobo.embodiments.scene_spec import SceneSpec
+from mrrobo.reward import outcomes_from_eval_log
+
+logger = logging.getLogger("mrrobo.worker")
+KEY_ENV = "MRROBO_EPISODE_KEY"
+
+
+def make_agent(proxy: str, episode_key: str, agent: dict[str, Any]) -> Any:
+    from inspect_robots_agent import LLMAgentPolicy
+
+    return LLMAgentPolicy(
+        model="mrrobo",
+        base_url=f"{proxy.rstrip('/')}/v1",
+        api_key_env=KEY_ENV,
+        env={KEY_ENV: episode_key},
+        max_llm_calls=int(agent.get("max_tool_calls", 15)),
+        temperature=float(agent.get("temperature", 1.0)),
+        image_horizon=agent.get("image_horizon"),
+        max_speed_frac=float(agent.get("max_speed_frac", 0.3)),
+        depth="off",
+        timeout_s=float(agent.get("timeout_s", 600.0)),
+        max_retries=5,
+    )
+
+
+def run_episode(embodiment: Any, job: dict[str, Any], proxy: str, log_root: Path) -> dict[str, Any]:
+    from inspect_robots import eval as inspect_eval
+
+    from mrrobo.tasks.inspect_task import build_task
+
+    spec = SceneSpec.load(Path(job["task_dir"]))
+    embodiment.set_scene(spec)
+    task = build_task(spec, [int(job["seed"])])
+    policy = make_agent(proxy, job["episode_key"], {**job.get("agent", {}), "max_tool_calls": spec.max_tool_calls})
+    log_dir = log_root / job["episode_key"].replace("/", "__")
+    logs = inspect_eval(
+        task,
+        policy,
+        embodiment,
+        log_dir=str(log_dir),
+        seed=int(job["seed"]),
+        store_frames=False,
+        store_actions=False,
+        store_records=False,
+    )
+    outcomes = outcomes_from_eval_log(logs[0])
+    assert len(outcomes) == 1, f"expected one trial, got {len(outcomes)}"
+    outcome = outcomes[0]
+    return {"status": outcome.status, "outcome": outcome.to_json(), "log_dir": str(log_dir)}
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--proxy", required=True)
+    parser.add_argument("--worker-id", required=True)
+    parser.add_argument("--log-root", default=str(Path(tempfile.gettempdir()) / "mrrobo-logs"))
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format=f"[{args.worker_id}] %(asctime)s %(message)s")
+
+    from mrrobo.embodiments.embodiment import ArenaEmbodiment
+
+    embodiment: ArenaEmbodiment | None = None
+    client = httpx.Client(base_url=args.proxy, timeout=60.0)
+    log_root = Path(args.log_root)
+    while True:
+        try:
+            resp = client.post("/jobs/next", json={"worker": args.worker_id})
+        except httpx.TransportError:
+            time.sleep(5)
+            continue
+        if resp.status_code == 204:
+            continue
+        job = resp.json()
+        t0 = time.monotonic()
+        try:
+            if embodiment is None:
+                embodiment = ArenaEmbodiment(Path(job["task_dir"]), device="cuda:0")
+            result = run_episode(embodiment, job, args.proxy, log_root)
+        except Exception as exc:  # an episode failure must not kill the worker
+            logger.error("job %s failed: %s", job["job_id"], traceback.format_exc())
+            result = {"status": "infra_error", "error": f"{type(exc).__name__}: {exc}"}
+        result.update(job_id=job["job_id"], worker=args.worker_id, wall_s=time.monotonic() - t0)
+        client.post("/jobs/result", json=result)
+
+
+if __name__ == "__main__":
+    main()

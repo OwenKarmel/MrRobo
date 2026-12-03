@@ -1,0 +1,62 @@
+[project]
+name = "mrrobo"
+version = "0.1.0"
+description = "Native RoboLab DROID tasks for Isaac Lab-Arena and Harbor"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = [
+    "inspect-robots==1.0.0",
+    "inspect-robots-agent==0.30.0",
+    "inspect-robots-isaacsim==0.1.1",
+    "numpy",
+    "pyyaml",
+    "pillow",
+    "httpx",
+]
+
+# Isaac Sim, Isaac Lab and Isaac Lab-Arena are dependencies of mrrobo.embodiments, but none of
+# them is on PyPI: they come from the mrrobo-worker image (Arena pinned to commit a72262a0f1, 0.3.0). mrrobo imports them lazily, so everything else
+# installs and tests without them. Harbor is a separate tool install: uv tool install harbor --with mrrobo.
+
+[project.optional-dependencies]
+# Policy proxy + local sampler (vLLM) + local trainer (PEFT), for the learner GPU.
+local = [
+    "vllm==0.34.0",
+    "transformers>=5.10",
+    "peft",
+    "fastapi",
+    "uvicorn",
+    "jinja2",
+]
+# Remote backend (policy_backend: tinker). Declared for the remote path; not implemented yet.
+tinker = ["tinker==0.41.0", "fastapi", "uvicorn", "transformers>=5.10", "jinja2"]
+dev = ["pytest", "scipy", "fastapi", "uvicorn", "jinja2", "transformers>=5.10", "torch", "torchvision"]
+
+[project.scripts]
+mrrobo = "mrrobo.cli:main"
+
+# inspect-robots discovers these without importing mrrobo first:
+#   inspect-robots run --task mrrobo -T task_dir=... --embodiment mrrobo_franka -E scene=...
+[project.entry-points."inspect_robots.embodiments"]
+mrrobo_franka = "mrrobo.embodiments.embodiment:franka_embodiment"
+
+[project.entry-points."inspect_robots.tasks"]
+mrrobo = "mrrobo.tasks.inspect_task:mrrobo_task"
+
+[project.entry-points."inspect_robots.policies"]
+mrrobo_oracle = "mrrobo.embodiments.oracle:oracle_policy"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["mrrobo*"]
+
+[tool.setuptools.package-data]
+"mrrobo.tasks" = ["templates/*", "templates/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

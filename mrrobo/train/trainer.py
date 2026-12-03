@@ -1,0 +1,211 @@
+"""Local learner: transformers + PEFT LoRA on the learner GPU (``policy_backend: local``).
+
+Each training episode is one sequence (prompt and sampled tokens interleaved, full image
+history), read from the proxy's token log. Logits are computed only at positions that predict a
+sampled token (``logits_to_keep``): full-vocabulary logits over ~11.5k positions would need ~11 GB.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from mrrobo.train.loss import importance_sampling_loss, sft_loss
+
+logger = logging.getLogger(__name__)
+
+_EXCLUDE = re.compile(r"(visual|vision|lm_head|embed|merger)")
+
+
+@dataclass(frozen=True)
+class TrainEpisode:
+    path: Path
+    advantage: float
+
+
+def load_episode(path: Path) -> dict[str, Any]:
+    from PIL import Image
+
+    data = np.load(path / "tokens.npz")
+    meta = json.loads((path / "episode.json").read_text())
+    images = [Image.open(path / f"image_{i:03d}.png").convert("RGB") for i in range(meta["num_images"])]
+    return {
+        "token_ids": data["token_ids"].astype(np.int64),
+        "loss_mask": data["loss_mask"].astype(np.int64),
+        "sampler_logprobs": data["sampler_logprobs"].astype(np.float32),
+        "images": images,
+        "meta": meta,
+    }
+
+
+def text_lora_targets(model: Any) -> list[str]:
+    """Leaf names of every Linear in the language model (attention, linear attention, MLP)."""
+    import torch
+
+    names = set()
+    for name, module in model.named_modules():
+        if isinstance(module, torch.nn.Linear) and not _EXCLUDE.search(name):
+            names.add(name.rsplit(".", 1)[-1])
+    assert names, "no Linear modules found for LoRA"
+    return sorted(names)
+
+
+class LocalTrainer:
+    def __init__(
+        self,
+        base_model: str,
+        revision: str,
+        *,
+        lora_rank: int,
+        lora_alpha: int,
+        learning_rate: float,
+        betas: tuple[float, float],
+        weight_decay: float,
+        max_grad_norm: float,
+        gradient_checkpointing: bool,
+        device: str = "cuda",
+        init_adapter: str | None = None,
+    ):
+        import torch
+        from peft import LoraConfig, PeftModel, get_peft_model
+        from transformers import AutoModelForImageTextToText, AutoProcessor
+
+        self.torch = torch
+        self.device = device
+        self.processor = AutoProcessor.from_pretrained(base_model, revision=revision)
+        model = AutoModelForImageTextToText.from_pretrained(base_model, revision=revision, dtype=torch.bfloat16)
+        if init_adapter:
+            model = PeftModel.from_pretrained(model, init_adapter, is_trainable=True)
+        else:
+            targets = text_lora_targets(model)
+            logger.info("LoRA targets: %s", targets)
+            exclude = r".*(visual|vision|merger).*"
+            model = get_peft_model(
+                model,
+                LoraConfig(r=lora_rank, lora_alpha=lora_alpha, target_modules=targets, exclude_modules=exclude, lora_dropout=0.0),
+            )
+        if gradient_checkpointing:
+            model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+            model.enable_input_require_grads()
+        self.model = model
+        params = [p for p in model.parameters() if p.requires_grad]
+        self.optimizer = torch.optim.AdamW(params, lr=learning_rate, betas=betas, weight_decay=weight_decay)
+        self.max_grad_norm = max_grad_norm
+        self.on_device = False
+
+    # Offload between steps so vLLM gets the GPU back during rollouts.
+    def to_device(self) -> None:
+        if not self.on_device:
+            self.model.to(self.device)
+            _optimizer_to(self.optimizer, self.device)
+            self.on_device = True
+
+    def offload(self) -> None:
+        if self.on_device:
+            self.model.to("cpu")
+            _optimizer_to(self.optimizer, "cpu")
+            self.torch.cuda.empty_cache()
+            self.on_device = False
+
+    def _token_logprobs(self, ep: dict[str, Any]) -> tuple[Any, Any, Any]:
+        """Learner log-probs, sampler log-probs and mask at every position of a sampled token."""
+        torch = self.torch
+        ids = torch.as_tensor(ep["token_ids"], device=self.device)[None]
+        mask = ep["loss_mask"]
+        targets = np.nonzero(mask[1:])[0] + 1  # positions of sampled tokens (never the first)
+        keep = torch.as_tensor(targets - 1, device=self.device)  # logits at p predict token p+1
+        inputs: dict[str, Any] = {"input_ids": ids, "logits_to_keep": keep}
+        if ep["images"]:
+            vision = self.processor.image_processor(images=ep["images"], return_tensors="pt")
+            inputs["pixel_values"] = vision["pixel_values"].to(self.device, torch.bfloat16)
+            inputs["image_grid_thw"] = vision["image_grid_thw"].to(self.device)
+        logits = self.model(**inputs).logits[0].float()
+        logp = torch.log_softmax(logits, dim=-1)
+        target_ids = ids[0, torch.as_tensor(targets, device=self.device)]
+        token_logp = logp.gather(-1, target_ids[:, None])[:, 0]
+        sampler = torch.as_tensor(ep["sampler_logprobs"][targets], device=self.device)
+        ones = torch.ones_like(token_logp)
+        return token_logp, sampler, ones
+
+    def train_step(self, episodes: list[TrainEpisode], ratio_clip: float | None = None) -> dict[str, float]:
+        """One optimizer step over all episodes (gradient accumulation, one episode per micro-batch)."""
+        torch = self.torch
+        self.to_device()
+        self.model.train()
+        self.optimizer.zero_grad(set_to_none=True)
+        totals = {"loss": 0.0, "tokens": 0.0, "mean_ratio": 0.0, "kl_sampler_learner": 0.0}
+        for item in episodes:
+            ep = load_episode(item.path)
+            logp, sampler, mask = self._token_logprobs(ep)
+            adv = torch.full_like(logp, item.advantage)
+            loss, stats = importance_sampling_loss(logp, sampler, adv, mask, ratio_clip)
+            loss.backward()
+            totals["loss"] += float(loss)
+            totals["tokens"] += stats["tokens"]
+            totals["mean_ratio"] += stats["mean_ratio"] * stats["tokens"]
+            totals["kl_sampler_learner"] += stats["kl_sampler_learner"] * stats["tokens"]
+        n_tok = max(totals["tokens"], 1.0)
+        grad_norm = torch.nn.utils.clip_grad_norm_(
+            [p for p in self.model.parameters() if p.requires_grad], self.max_grad_norm
+        )
+        self.optimizer.step()
+        return {
+            "loss": totals["loss"],
+            "tokens": totals["tokens"],
+            "mean_ratio": totals["mean_ratio"] / n_tok,
+            "kl_sampler_learner": totals["kl_sampler_learner"] / n_tok,
+            "grad_norm": float(grad_norm),
+            "episodes": len(episodes),
+        }
+
+    def sft_epoch(self, paths: list[Path], batch_episodes: int = 8) -> float:
+        """One supervised epoch over successful episodes (warm start); returns mean loss."""
+        self.to_device()
+        self.model.train()
+        losses = []
+        for start in range(0, len(paths), batch_episodes):
+            self.optimizer.zero_grad(set_to_none=True)
+            batch = paths[start : start + batch_episodes]
+            for path in batch:
+                logp, _, mask = self._token_logprobs(load_episode(path))
+                loss = sft_loss(logp, mask) / len(batch)
+                loss.backward()
+                losses.append(float(loss) * len(batch))
+            self.torch.nn.utils.clip_grad_norm_([p for p in self.model.parameters() if p.requires_grad], self.max_grad_norm)
+            self.optimizer.step()
+        return float(np.mean(losses)) if losses else 0.0
+
+    def save_adapter(self, path: Path) -> Path:
+        path.mkdir(parents=True, exist_ok=True)
+        self.model.save_pretrained(path)
+        return path
+
+
+def _optimizer_to(optimizer: Any, device: str) -> None:
+    for state in optimizer.state.values():
+        for key, value in state.items():
+            if hasattr(value, "to"):
+                state[key] = value.to(device)
+
+
+def make_trainer(cfg: Any) -> LocalTrainer:
+    cfg.check_backend()
+    return LocalTrainer(
+        cfg.model.base_model,
+        cfg.model.revision,
+        lora_rank=cfg.model.lora_rank,
+        lora_alpha=cfg.model.lora_alpha,
+        learning_rate=cfg.train.learning_rate,
+        betas=tuple(cfg.train.adam_betas),
+        weight_decay=cfg.train.weight_decay,
+        max_grad_norm=cfg.train.max_grad_norm,
+        gradient_checkpointing=cfg.train.gradient_checkpointing,
+        device="cuda",
+        init_adapter=cfg.model.init_adapter,
+    )

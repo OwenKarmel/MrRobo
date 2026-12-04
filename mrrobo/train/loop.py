@@ -81,10 +81,20 @@ class WorkerPool:
                 p.kill()
 
 
+def load_schedule(path: str | Path) -> list[dict[str, Any]]:
+    """Rows of a fixed schedule (``mrrobo droid plan``): ``{"step", "task", "seed"}``; spare rows
+    have ``step`` past the last planned step."""
+    return json.loads(Path(path).read_text())["rows"]
+
+
 class RLRun:
-    def __init__(self, cfg: RunConfig):
+    def __init__(self, cfg: RunConfig, teacher_only: bool = False):
+        """``teacher_only``: no model is loaded; every turn must come from a teacher agent
+        (demonstration collection)."""
         cfg.check_backend()
         self.cfg = cfg
+        self.teacher_only = teacher_only
+        self.started = time.monotonic()
         self._pool: WorkerPool | None = None
         self.run_dir = cfg.run_dir
         self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -99,6 +109,8 @@ class RLRun:
             by_level, promote_at=cfg.curriculum.promote_at_success, window=cfg.curriculum.window_groups * cfg.train.group_size
         )
         self.metrics = open(self.run_dir / "metrics.jsonl", "a")
+        self.schedule = load_schedule(cfg.train.schedule) if cfg.train.schedule else None
+        self._spares_used = 0
 
     # ------------------------------------------------------------------ setup
 
@@ -106,13 +118,13 @@ class RLRun:
         from transformers import AutoProcessor
 
         from mrrobo.proxy.render import QwenRenderer
-        from mrrobo.proxy.sampler import make_sampler
+        from mrrobo.proxy.sampler import TeacherOnlySampler, make_sampler
         from mrrobo.proxy.server import Proxy, make_app
 
         cfg = self.cfg
         processor = AutoProcessor.from_pretrained(cfg.model.base_model, revision=cfg.model.revision)
         self.renderer = QwenRenderer(processor, enable_thinking=cfg.sampling.enable_thinking)
-        sampler = make_sampler(cfg, self.renderer)
+        sampler = TeacherOnlySampler() if self.teacher_only else make_sampler(cfg, self.renderer)
         self.proxy = Proxy(
             self.renderer,
             sampler,
@@ -136,7 +148,28 @@ class RLRun:
 
     def _agent_params(self) -> dict[str, Any]:
         a, s = self.cfg.agent, self.cfg.sampling
-        return {"temperature": s.temperature, "image_horizon": a.image_horizon, "max_speed_frac": a.max_speed_frac}
+        params = {"temperature": s.temperature, "image_horizon": a.image_horizon, "max_speed_frac": a.max_speed_frac}
+        if self.teacher_only:
+            params["teacher"] = True
+        return params
+
+    async def start(self) -> None:
+        """Proxy, workers, and the starting adapter (``model.init_adapter``) in the sampler."""
+        self._build()
+        self._server = asyncio.create_task(self._serve())
+        await asyncio.sleep(2)
+        self._pool = WorkerPool(self.cfg, self.proxy_url, self.run_dir / "workers")
+        if self.cfg.model.init_adapter and not self.teacher_only:
+            await self.proxy.wake(("init", str(self.cfg.model.init_adapter)))
+
+    def stop(self) -> None:
+        if self._pool is not None:
+            self._pool.stop()
+            self._pool = None
+        self._server.cancel()
+        engine = getattr(self.proxy.sampler, "engine", None)
+        if engine is not None:  # release the GPU memory vLLM holds
+            engine.shutdown()
 
     # ------------------------------------------------------------------ rollouts
 
@@ -162,12 +195,14 @@ class RLRun:
                 logger.warning("dropping %s: %s", job.job_id, result.get("error"))
                 self.proxy.store.pop(job.episode_key)
                 continue
-            reward = episode_reward(outcome, self.cfg.reward.mode, self.cfg.reward.malformed_penalty)
+            reward = episode_reward(outcome, self.cfg.reward.mode, self.cfg.reward.malformed_penalty,
+                                    self.cfg.reward.tiebreak_weight)
             path = self.proxy.finish_episode(
                 result.get("episode_key", job.episode_key),
                 {"job": asdict(job), "outcome": outcome.to_json(), "reward": reward},
             )
-            records.append({"job": job, "outcome": outcome, "reward": reward, "path": path, "wall_s": result.get("wall_s")})
+            records.append({"job": job, "outcome": outcome, "reward": reward, "path": path, "wall_s": result.get("wall_s"),
+                            "teacher_clean": result.get("teacher_clean")})
         return records
 
     # ------------------------------------------------------------------ steps
@@ -190,20 +225,61 @@ class RLRun:
             "malformed_rate": malformed / max(calls, 1),
         }
 
+    def _task_path(self, name: str) -> str:
+        matches = [p for p in self.train_tasks if Path(p).name == name]
+        assert len(matches) == 1, f"schedule task {name!r} matches {len(matches)} train tasks"
+        return matches[0]
+
+    def _planned_groups(self, step: int) -> list[tuple[str, int]]:
+        if self.schedule is None:
+            tasks = self.curriculum.sample_tasks(self.cfg.train.groups_per_step, self.rng)
+            return [(t, self.rng.randrange(*self.train_tasks[t].seed_range)) for t in tasks]
+        return [(self._task_path(r["task"]), int(r["seed"])) for r in self.schedule if r["step"] == step + 1]
+
+    def _spare_groups(self, n: int) -> list[tuple[str, int]]:
+        assert self.schedule is not None
+        last = max(r["step"] for r in self.schedule if not r.get("spare"))
+        spares = [r for r in self.schedule if r["step"] > last][self._spares_used : self._spares_used + n]
+        self._spares_used += len(spares)
+        return [(self._task_path(r["task"]), int(r["seed"])) for r in spares]
+
+    def _advantages(self, records: list[dict[str, Any]]) -> tuple[dict[str, float], int]:
+        scored = [Scored(r["job"].episode_key, r["job"].group_id, r["reward"], r["outcome"].success)
+                  for r in records if r["path"]]
+        return group_advantages(scored, self.cfg.train.drop_zero_variance_groups, self.cfg.train.keep)
+
+    @staticmethod
+    def per_task(records: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
+        out: dict[str, dict[str, float]] = {}
+        for r in records:
+            d = out.setdefault(Path(r["job"].task_dir).name, {"n": 0, "success": 0.0, "partial": 0.0, "malformed": 0.0})
+            d["n"] += 1
+            d["success"] += r["outcome"].success
+            d["partial"] += r["outcome"].partial_score
+            d["malformed"] += r["outcome"].malformed_calls
+        return {k: {"n": d["n"], **{m: round(d[m] / d["n"], 3) for m in ("success", "partial", "malformed")}}
+                for k, d in sorted(out.items())}
+
     async def train_step(self, step: int) -> None:
         from mrrobo.train.trainer import TrainEpisode, make_trainer
 
         cfg = self.cfg
         t0 = time.monotonic()
-        tasks = self.curriculum.sample_tasks(cfg.train.groups_per_step, self.rng)
-        groups = [(t, self.rng.randrange(*self.train_tasks[t].seed_range)) for t in tasks]
+        groups = self._planned_groups(step)
         records = await self.rollouts(groups, cfg.train.group_size, f"step{step:03d}")
+        advantages, dropped = self._advantages(records)
+        kept = len({r["job"].group_id for r in records if r["job"].episode_key in advantages})
+        topped_up = 0
+        if self.schedule is not None and kept < cfg.train.min_kept_groups:
+            extra = self._spare_groups(cfg.train.min_kept_groups - kept)
+            if extra:
+                topped_up = len(extra)
+                records += await self.rollouts(extra, cfg.train.group_size, f"step{step:03d}t")
+                advantages, dropped = self._advantages(records)
         rollout_s = time.monotonic() - t0
         promoted = False
         for r in records:
             promoted |= self.curriculum.record(r["job"].task_dir, r["outcome"].success)
-        scored = [Scored(r["job"].episode_key, r["job"].group_id, r["reward"]) for r in records if r["path"]]
-        advantages, dropped = group_advantages(scored, cfg.train.drop_zero_variance_groups)
         paths = {r["job"].episode_key: r["path"] for r in records}
         batch = [TrainEpisode(paths[k], a) for k, a in advantages.items()]
 
@@ -213,7 +289,7 @@ class RLRun:
         if batch:
             if self.trainer is None:
                 self.trainer = make_trainer(cfg)
-            stats = self.trainer.train_step(batch, cfg.train.importance_ratio_clip)
+            stats = self.trainer.train_step(batch, cfg.train.importance_ratio_clip, cfg.train.loss, cfg.train.cispo_max_ratio)
             adapter_dir = self.trainer.save_adapter(self.run_dir / "adapters" / f"step{step + 1:03d}")
             self.trainer.offload()
             await self.proxy.wake((f"step{step + 1:03d}", str(adapter_dir)))
@@ -225,7 +301,9 @@ class RLRun:
             "rollout_s": rollout_s, "train_s": time.monotonic() - t1,
             "episodes_per_hour": len(records) / max(rollout_s, 1e-6) * 3600,
             "mean_tokens": sum(tokens) / max(len(tokens), 1), "curriculum": self.curriculum.state(),
-            "promoted": promoted, **{f"train/{k}": v for k, v in stats.items()},
+            "promoted": promoted, "groups": len(groups), "topped_up": topped_up,
+            "spares_used": self._spares_used, "hours": (time.monotonic() - self.started) / 3600,
+            "per_task": self.per_task(records), **{f"train/{k}": v for k, v in stats.items()},
         })
 
     async def dev_eval(self, step: int) -> None:
@@ -237,25 +315,24 @@ class RLRun:
             for i in range(per_task):
                 groups.append((t, cfg.eval.dev_seed_offset + i))
         records = await self.rollouts(groups[: cfg.eval.dev_episodes], 1, f"dev{step:03d}")
-        self._log({"dev_step": step, **self.summarize(records)})
+        self._log({"dev_step": step, **self.summarize(records), "per_task": self.per_task(records)})
 
     async def run(self) -> None:
-        self._build()
-        server = asyncio.create_task(self._serve())
-        await asyncio.sleep(2)
-        pool = WorkerPool(self.cfg, self.proxy_url, self.run_dir / "workers")
-        self._pool = pool
+        await self.start()
         try:
             for step in range(self.cfg.train.steps):
-                pool.check()
-                if step % self.cfg.eval.dev_every_steps == 0:
+                self._pool.check()
+                if self.cfg.eval.dev_every_steps and step % self.cfg.eval.dev_every_steps == 0:
                     await self.dev_eval(step)
                 await self.train_step(step)
-            await self.dev_eval(self.cfg.train.steps)
+                hours = (time.monotonic() - self.started) / 3600
+                if self.cfg.train.stop_after_hours is not None and hours >= self.cfg.train.stop_after_hours:
+                    self._log({"stopped_after_step": step, "hours": hours, "reason": "train.stop_after_hours"})
+                    break
+            if self.cfg.eval.dev_every_steps:
+                await self.dev_eval(self.cfg.train.steps)
         finally:
-            pool.stop()
-            self._pool = None
-            server.cancel()
+            self.stop()
 
 
 def run(cfg: RunConfig) -> None:

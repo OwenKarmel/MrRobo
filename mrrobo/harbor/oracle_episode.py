@@ -30,29 +30,10 @@ import numpy as np
 
 from mrrobo.embodiments.oracle import OraclePolicy
 from mrrobo.embodiments.scene_spec import ACTION_LABELS, SceneSpec
+from mrrobo.train.teacher import NOTES  # the phrases the teacher demonstrations use
 
 MAX_SPEED_FRAC = 0.3
 """The LLM agent's ``max_speed_frac`` in the Harbor runs (it only changes the bounds text here)."""
-
-NOTES = {
-    "rise": "The hand is low; rise to a safe height before heading for the {obj}.",
-    "above the grasp": "Move above the {obj} and turn the fingers across it.",
-    "descend": "Lower the open gripper around the {obj}.",
-    "close": "The fingers are around the {obj}; close the gripper.",
-    "lift": "Lift the {obj} off the table.",
-    "back off": "The {obj} did not come up with the gripper; back off and try again.",
-    "hold": "Hold the {obj} up.",
-    "let it settle": "The {obj} is swinging in the grasp; wait for it to settle.",
-    "put down": "The {obj} hangs too low to carry; put it back down to grasp it again.",
-    "rise to carry height": "Raise the {obj} high enough to clear everything on the way.",
-    "carry": "Carry the {obj} over the {dest}.",
-    "lower": "Lower the {obj} into the {dest}.",
-    "open": "Release the {obj}.",
-    "retreat": "Move the hand up and away from the {dest}.",
-    "wait for the tracker": "The {obj} is in the {dest}; wait for it to come to rest.",
-    "wait for the success check": "All objects are placed; hold still.",
-}
-"""The ``note`` argument of each logged call, by oracle step."""
 
 
 class AgentViewOracle(OraclePolicy):
@@ -124,7 +105,7 @@ class AgentViewOracle(OraclePolicy):
         chunk = super().act(observation)
         step = observation.extra.get("env_step")
         if chunk.terminal is not None:
-            summary = chunk.terminal.detail or chunk.terminal.reason
+            summary = chunk.terminal.reason or chunk.terminal.kind
             self._emit(t=self.t, kind="call", name="done", arguments={"summary": summary},
                        result=f"done: {summary}")
             return chunk

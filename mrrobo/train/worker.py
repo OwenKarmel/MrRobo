@@ -26,10 +26,20 @@ logger = logging.getLogger("mrrobo.worker")
 KEY_ENV = "MRROBO_EPISODE_KEY"
 
 
-def make_agent(proxy: str, episode_key: str, agent: dict[str, Any]) -> Any:
+def make_agent(proxy: str, episode_key: str, agent: dict[str, Any], spec: SceneSpec | None = None) -> Any:
+    """The unmodified LLM agent, or with ``agent["teacher"]`` the scripted oracle driving it
+    (:mod:`mrrobo.train.teacher`), which needs ``spec``."""
     from inspect_robots_agent import LLMAgentPolicy
 
-    return LLMAgentPolicy(
+    kwargs: dict[str, Any] = {}
+    cls: Any = LLMAgentPolicy
+    if agent.get("teacher"):
+        from mrrobo.train.teacher import teacher_policy_class
+
+        assert spec is not None, "a teacher agent needs the task's scene spec"
+        cls, kwargs = teacher_policy_class(), {"spec": spec}
+    return cls(
+        **kwargs,
         model="mrrobo",
         base_url=f"{proxy.rstrip('/')}/v1",
         api_key_env=KEY_ENV,
@@ -51,8 +61,10 @@ def run_episode(embodiment: Any, job: dict[str, Any], proxy: str, log_root: Path
 
     spec = SceneSpec.load(Path(job["task_dir"]))
     embodiment.set_scene(spec)
+    # The teacher reads the privileged planning snapshot (computed lazily, only when read).
+    embodiment.privileged = bool(job.get("agent", {}).get("teacher"))
     task = build_task(spec, [int(job["seed"])])
-    policy = make_agent(proxy, job["episode_key"], {**job.get("agent", {}), "max_tool_calls": spec.max_tool_calls})
+    policy = make_agent(proxy, job["episode_key"], {**job.get("agent", {}), "max_tool_calls": spec.max_tool_calls}, spec)
     log_dir = log_root / job["episode_key"].replace("/", "__")
     logs = inspect_eval(
         task,
@@ -67,7 +79,10 @@ def run_episode(embodiment: Any, job: dict[str, Any], proxy: str, log_root: Path
     outcomes = outcomes_from_eval_log(logs[0])
     assert len(outcomes) == 1, f"expected one trial, got {len(outcomes)}"
     outcome = outcomes[0]
-    return {"status": outcome.status, "outcome": outcome.to_json(), "log_dir": str(log_dir)}
+    result = {"status": outcome.status, "outcome": outcome.to_json(), "log_dir": str(log_dir)}
+    if hasattr(policy, "transport"):  # teacher: whether every teacher call was accepted
+        result["teacher_clean"] = policy.transport.clean
+    return result
 
 
 def main(argv: list[str] | None = None) -> None:

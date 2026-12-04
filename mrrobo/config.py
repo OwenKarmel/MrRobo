@@ -10,7 +10,9 @@ from typing import Any, Literal
 import yaml
 
 PolicyBackend = Literal["local", "tinker"]
-RewardMode = Literal["partial", "binary"]
+RewardMode = Literal["partial", "binary", "success_tiebreak"]
+LossKind = Literal["importance_sampling", "cispo"]
+KeepRule = Literal["reward_spread", "success_spread"]
 
 
 @dataclass(frozen=True)
@@ -36,6 +38,9 @@ class SamplingConfig:
     """Share of the learner GPU vLLM may claim (it must be free when the engine starts)."""
     max_num_seqs: int | None = None
     """vLLM's concurrent-sequence cap (None: vLLM's default); lower it with a small memory share."""
+    max_images: int = 40
+    """vLLM's per-prompt image limit; with the full image history (``agent.image_horizon: null``) it
+    must cover every observation's images over the task's whole tool-call budget."""
 
 
 @dataclass(frozen=True)
@@ -53,6 +58,8 @@ class AgentConfig:
 class RewardConfig:
     mode: RewardMode = "partial"
     malformed_penalty: float = 0.05
+    tiebreak_weight: float = 0.1
+    """``success_tiebreak``: 1 on success, else this times the partial (grasp/lift/transport) credit."""
 
 
 @dataclass(frozen=True)
@@ -69,6 +76,21 @@ class TrainConfig:
     drop_zero_variance_groups: bool = True
     importance_ratio_clip: float | None = None
     """None = plain token-level importance sampling (Tinker's ``importance_sampling`` loss)."""
+    loss: LossKind = "importance_sampling"
+    """``cispo``: the clipped importance weight (``cispo_max_ratio``) is a constant multiplier on
+    every token's log-probability gradient, averaged over the step's tokens."""
+    cispo_max_ratio: float = 2.0
+    keep: KeepRule = "reward_spread"
+    """Which groups train: any reward spread (``drop_zero_variance_groups``), or only groups whose
+    tries differ in success, so a malformed-call penalty or partial credit alone never makes a group
+    count."""
+    schedule: str | None = None
+    """A fixed row file (``mrrobo droid plan``): every step's (task, seed) groups, then spares. None
+    samples groups from the curriculum."""
+    min_kept_groups: int = 0
+    """With a schedule: if fewer groups than this are kept, run spare rows once to top up."""
+    stop_after_hours: float | None = None
+    """Stop after the step during which this much wall-clock time has passed (adapter saved)."""
 
 
 @dataclass(frozen=True)
@@ -86,6 +108,41 @@ class EvalConfig:
     dev_seed_offset: int = 10_000
     """Dev seeds come from this held-out range of the train tasks."""
     final_seeds: tuple[int, ...] = tuple(range(20_000, 20_025))
+
+
+@dataclass(frozen=True)
+class DemosConfig:
+    """Teacher demonstrations (``mrrobo droid demos``): the scripted oracle driving the agent."""
+
+    seeds_per_task: int = 20
+    seed_start: int = 0
+    """Seeds ``seed_start .. seed_start + seeds_per_task - 1`` of every train task."""
+
+
+@dataclass(frozen=True)
+class SFTConfig:
+    """Supervised warm start on the successful demonstrations (``mrrobo droid sft``)."""
+
+    epochs: int = 2
+    learning_rate: float = 1e-4
+    batch_episodes: int = 8
+    holdout_frac: float = 0.1
+    """Share of demonstration episodes held out for the validation loss."""
+
+
+@dataclass(frozen=True)
+class PlanConfig:
+    """The fixed GRPO schedule (``mrrobo droid rates`` then ``mrrobo droid plan``)."""
+
+    rate_seeds_per_task: int = 8
+    rate_seed_offset: int = 10_000
+    """Per-task success is measured on these held-out seeds (the dev range)."""
+    weight_floor: float = 0.03
+    """Weight of a task with measured success 0 or 1 (others: p * (1 - p))."""
+    seed_start: int = 100
+    """GRPO seeds start here (above the demonstration seeds)."""
+    spare_frac: float = 0.25
+    """Extra rows after the last step, for top-ups, as a share of all planned rows."""
 
 
 @dataclass(frozen=True)
@@ -117,6 +174,9 @@ class RunConfig:
     curriculum: CurriculumConfig = field(default_factory=CurriculumConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
     workers: WorkersConfig = field(default_factory=WorkersConfig)
+    demos: DemosConfig = field(default_factory=DemosConfig)
+    sft: SFTConfig = field(default_factory=SFTConfig)
+    plan: PlanConfig = field(default_factory=PlanConfig)
     pins: dict[str, str] = field(default_factory=dict)
     """Package versions recorded for reproducibility (checked at startup)."""
 
@@ -144,6 +204,9 @@ _SECTIONS = {
     "curriculum": CurriculumConfig,
     "eval": EvalConfig,
     "workers": WorkersConfig,
+    "demos": DemosConfig,
+    "sft": SFTConfig,
+    "plan": PlanConfig,
 }
 
 

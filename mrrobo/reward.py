@@ -61,15 +61,19 @@ class EpisodeOutcome:
         return {**asdict(self), "partial_score": self.partial_score}
 
 
-def episode_reward(outcome: EpisodeOutcome, mode: str = "partial", malformed_penalty: float = 0.05) -> float:
-    """Training reward: 1.0 on success, else partial subtask credit (``mode='partial'``) or 0,
-    minus ``malformed_penalty`` per malformed tool call."""
-    assert mode in ("partial", "binary"), mode
+def episode_reward(outcome: EpisodeOutcome, mode: str = "partial", malformed_penalty: float = 0.05,
+                   tiebreak_weight: float = 0.1) -> float:
+    """Training reward: 1.0 on success, else partial subtask credit (``mode='partial'``), a small
+    share of it (``mode='success_tiebreak'``, ``tiebreak_weight``) or 0, minus ``malformed_penalty``
+    per malformed tool call."""
+    assert mode in ("partial", "binary", "success_tiebreak"), mode
     assert outcome.status != "infra_error", "infra errors are retried, never rewarded"
     if outcome.success:
         base = 1.0
     elif mode == "partial":
         base = outcome.partial_score
+    elif mode == "success_tiebreak":
+        base = tiebreak_weight * outcome.partial_score
     else:
         base = 0.0
     return base - malformed_penalty * outcome.malformed_calls

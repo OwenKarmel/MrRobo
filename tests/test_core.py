@@ -168,71 +168,140 @@ tasks:
 # ------------------------------------------------------------------ oracle + predicates in a toy world
 
 
-def test_oracle_refreshes_grasp_after_approach():
-    from types import SimpleNamespace
+def _box_points(lo, hi, n=600, seed=0):
+    rng = np.random.default_rng(seed)
+    lo, hi = np.asarray(lo, dtype=float), np.asarray(hi, dtype=float)
+    pts = rng.uniform(lo, hi, (n, 3))
+    axis = rng.integers(0, 3, n)
+    side = rng.integers(0, 2, n)
+    pts[np.arange(n), axis] = np.where(side, hi[axis], lo[axis])  # on the faces
+    return pts
 
+
+class ToyWorld:
+    """Kinematic stand-in for the simulator: the TCP follows the commanded target, an object between
+    the closed fingers follows the TCP, and a released object drops onto whatever is under it."""
+
+    def __init__(self, fail_first_grasp_of=None):
+        from mrrobo.embodiments.pick_place import Receptacle
+
+        floor = _box_points([0.45, -0.38, 0.0], [0.65, -0.22, 0.01], 800, 1)
+        walls = np.r_[_box_points([0.45, -0.38, 0.0], [0.46, -0.22, 0.08], 200, 2),
+                      _box_points([0.64, -0.38, 0.0], [0.65, -0.22, 0.08], 200, 3)]
+        self.points = {
+            "banana": _box_points([0.48, 0.08, 0.0], [0.62, 0.12, 0.035], seed=4),
+            "can": _box_points([0.40, -0.03, 0.0], [0.46, 0.03, 0.10], seed=5),
+            "bin": np.r_[floor, walls],
+            "lid": _box_points([0.53, -0.33, 0.01], [0.57, -0.29, 0.03], seed=6),  # already in the bin
+        }
+        self.bin = Receptacle(lo=np.array([0.45, -0.38, 0.0]), hi=np.array([0.65, -0.22, 0.08]),
+                              pos=np.zeros(3), rot=np.eye(3))
+        self.tcp = np.array([0.35, 0.0, 0.40, 0.0, 0.0])
+        self.held, self.offset = None, None
+        self.fail = fail_first_grasp_of
+        self.closes = 0
+        self.step = 0
+
+    def obstacles(self):
+        return [(k, v.min(axis=0), v.max(axis=0)) for k, v in self.points.items()]
+
+    def placed(self, name):
+        centre = self.points[name].mean(axis=0)
+        return self.held != name and self.bin.contains_xy(centre) and centre[2] < 0.12
+
+    def observation(self, goals):
+        from types import SimpleNamespace
+
+        priv = {
+            "objects": {g.object: {"pos": self.points[g.object].mean(axis=0), "com": None} for g in goals},
+            "points": {k: v.copy() for k, v in self.points.items()},
+            "obstacles": self.obstacles(),
+            "receptacles": {"bin": self.bin},
+            "destinations": {"bin": np.array([0.55, -0.30, 0.08])},
+            "table_z": 0.0,
+            "finger_heading": np.pi / 2,
+            "completion": [self.placed(g.object) for g in goals],
+            "sequential": False,
+        }
+        return SimpleNamespace(state={"eef_state": self.tcp.copy()}, extra={"env_step": self.step, "privileged": priv})
+
+    def apply(self, target):
+        self.step += 1
+        closing = target[4] >= 0.5 > self.tcp[4]
+        opening = target[4] < 0.5 <= self.tcp[4]
+        self.tcp = np.asarray(target, dtype=float).copy()
+        if closing:
+            self.closes += 1
+            for name in ("banana", "can"):
+                lo, hi = self.points[name].min(axis=0), self.points[name].max(axis=0)
+                inside = np.all(self.tcp[:2] > lo[:2]) and np.all(self.tcp[:2] < hi[:2])
+                if inside and lo[2] - 0.005 < self.tcp[2] - 0.02 < hi[2] and not (name == self.fail and self.closes == 1):
+                    self.held, self.offset = name, self.points[name] - self.tcp[:3]
+        if opening and self.held is not None:
+            pts = self.points[self.held]
+            others = np.concatenate([v for k, v in self.points.items() if k != self.held])
+            lo, hi = pts.min(axis=0), pts.max(axis=0)
+            under = others[np.all((others[:, :2] >= lo[:2]) & (others[:, :2] <= hi[:2]), axis=1)]
+            support = under[:, 2].max() if len(under) else 0.0
+            assert lo[2] >= support - 1e-6, "released inside another object"
+            self.points[self.held] = pts - [0, 0, lo[2] - support]
+            self.held = None
+        if self.held is not None:
+            self.points[self.held] = self.tcp[:3] + self.offset
+
+
+def _run_toy(world, spec):
     from mrrobo.embodiments.oracle import OraclePolicy
-    from mrrobo.embodiments.scene_spec import Goal, SceneSpec
 
-    spec = SceneSpec(task_name="toy", instruction="", arena_env="toy", arena_args=(), goals=(Goal("block"),))
     policy = OraclePolicy(spec)
-    observation = SimpleNamespace(
-        extra={"privileged": {"objects": {"block": {"pos": [0.5, 0.0, 0.1], "yaw": 0.0}},
-                              "destinations": {}, "table_z": 0.0}},
-        state={"eef_state": np.array([0.4, 0.0, 0.4, 0.0, 0.0])},
-    )
-    approach = policy.act(observation)
-    observation.state["eef_state"] = approach.actions[-1].data
-    observation.extra["privileged"]["objects"]["block"]["pos"] = [0.52, -0.08, 0.04]
-
-    descent = policy.act(observation)
-    close = policy.act(observation)
-    np.testing.assert_allclose(descent.actions[-1].data, [0.52, -0.08, 0.04, 0.0, 0.0])
-    np.testing.assert_allclose(close.actions[-1].data, [0.52, -0.08, 0.04, 0.0, 1.0])
+    for _ in range(spec.max_tool_calls + 5):
+        chunk = policy.act(world.observation(spec.goals))
+        if chunk.terminal is not None:
+            break
+        for action in chunk.actions:
+            world.apply(action.data)
+    return policy, chunk
 
 
-def test_oracle_plan_solves_toy_pick_and_place():
-    """Kinematic stand-in for the simulator: a grasped object follows the TCP and drops on release."""
-    from mrrobo.embodiments.oracle import ObjectPose, interpolate, plan_waypoints
-    from mrrobo.embodiments.predicates import SubtaskTracker, WorldState
+def test_oracle_solves_toy_bin_packing_within_the_budget():
     from mrrobo.embodiments.scene_spec import Goal, SceneSpec
 
     spec = SceneSpec(task_name="toy", instruction="", arena_env="toy", arena_args=(),
-                     goals=(Goal("banana", "bowl"), Goal("can", "bowl")))
-    table_z, obj_z = 0.0, 0.02
-    objects = {"banana": np.array([0.5, 0.1, obj_z]), "can": np.array([0.45, -0.15, obj_z])}
-    bowl = np.array([0.55, -0.3, 0.03])
-    plan = plan_waypoints(spec, {k: ObjectPose(v.copy(), 0.3) for k, v in objects.items()}, {"bowl": bowl}, table_z)
-    assert len(plan) + 1 <= spec.max_tool_calls
+                     goals=(Goal("banana", "bin"), Goal("can", "bin")), max_tool_calls=30, control_hz=15.0)
+    world = ToyWorld()
+    policy, chunk = _run_toy(world, spec)
+    assert chunk.terminal is not None and chunk.terminal.reason == "oracle script complete"
+    assert world.placed("banana") and world.placed("can")
+    assert policy.calls < spec.max_tool_calls
+    # The banana lies along the bin's long side, clear of the lid already in the bin.
+    banana = world.points["banana"]
+    extent = banana.max(axis=0) - banana.min(axis=0)
+    assert extent[0] > extent[1]
+    assert np.linalg.norm(banana.mean(axis=0)[:2] - world.points["lid"].mean(axis=0)[:2]) > 0.05
 
-    tracker = SubtaskTracker(spec)
-    current = np.array([0.4, 0.0, 0.4, 0.0, 0.0])
-    held: str | None = None
 
-    def state():
-        tcp = current[:3]
-        closed = current[4] >= 0.5
-        return WorldState(tcp=tcp, gripper_closed=closed, finger_opening=0.03 if held else 0.0,
-                          objects=objects, object_speeds={k: 0.0 for k in objects}, destinations={"bowl": bowl})
+def test_oracle_retries_a_failed_grasp():
+    from mrrobo.embodiments.scene_spec import Goal, SceneSpec
 
-    tracker.start(state())
-    for waypoint in plan:
-        for target in interpolate(current, waypoint, spec.control_hz):
-            current = target
-            closed = current[4] >= 0.5
-            if closed and held is None:
-                near = [k for k, p in objects.items() if np.linalg.norm(p - current[:3]) < 0.05]
-                held = near[0] if near else None
-            if not closed and held is not None:
-                objects[held] = np.array([bowl[0], bowl[1], bowl[2] + 0.02]) if np.linalg.norm(current[:2] - bowl[:2]) < 0.07 else objects[held]
-                held = None
-            if held is not None:
-                objects[held] = current[:3].copy()
-            tracker.update(state())
-    for _ in range(spec.place_hold_steps):
-        tracker.update(state())
-    assert tracker.done, tracker.placed
-    assert tracker.flags == {"grasp": True, "lift": True, "transport": True}
+    spec = SceneSpec(task_name="toy", instruction="", arena_env="toy", arena_args=(),
+                     goals=(Goal("can", "bin"),), max_tool_calls=15, control_hz=15.0)
+    world = ToyWorld(fail_first_grasp_of="can")
+    policy, chunk = _run_toy(world, spec)
+    assert world.closes == 2 and world.placed("can")
+    assert policy.calls < spec.max_tool_calls
+
+
+def test_oracle_motion_keeps_its_speeds():
+    from mrrobo.embodiments.oracle import FAST, SLOW, Waypoint, motion
+
+    start = np.array([0.4, 0.0, 0.3, 0.0, 0.0])
+    steps = motion(start, Waypoint(np.array([0.4, 0.0, 0.1, 0.0, 0.0]), slow_end=0.06, hold_s=0.2), 15.0)
+    z = np.array([s[2] for s in steps])
+    dz = -np.diff(np.r_[0.3, z])
+    assert np.isclose(z[-1], 0.1) and np.all(dz <= FAST / 15.0 + 1e-9)
+    assert np.allclose(dz[-3:], 0.0) and np.all(dz[-8:-3] <= SLOW / 15.0 + 1e-9) and dz[0] > SLOW / 15.0
+    turn = motion(start, Waypoint(np.array([0.4, 0.0, 0.3, 1.2, 1.0])), 15.0)
+    assert len(turn) == 15 and all(s[4] == 1.0 for s in turn)
 
 
 def test_verify_summary_survives_a_close_that_ends_the_process(tmp_path, monkeypatch):

@@ -12,6 +12,7 @@ Isaac imports are lazy, as in inspect-robots-isaacsim: constructing the embodime
 
 from __future__ import annotations
 
+import itertools
 import logging
 import os
 import sys
@@ -23,13 +24,15 @@ from typing import Any
 import numpy as np
 
 from mrrobo.embodiments import geometry as geo
-from mrrobo.embodiments.grasp import footprint, plan_grasp, sample_mesh_surface
+from mrrobo.embodiments.grasp import footprint, sample_mesh_surface
+from mrrobo.embodiments.pick_place import Receptacle
 from mrrobo.embodiments.predicates import SubtaskTracker, WorldState
 from mrrobo.embodiments.scene_spec import ACTION_LABELS, SceneSpec
 
 logger = logging.getLogger(__name__)
 
 _ACTIVE_APP: Any | None = None
+_ENV_BUILDS = itertools.count()
 SETTLE_STEPS = 15
 """Minimum steps to settle after reset and jitter."""
 SETTLE_MAX_STEPS = 250
@@ -37,6 +40,13 @@ SETTLE_SPEED = 0.01
 """Objects count as settled once every one moves slower than this (m/s) for SETTLE_STEPS steps.
 A fixed short settle let a block still be falling when the oracle and the tracker read its pose."""
 SURFACE_SAMPLES = 2000
+SURFACE_DENSITY = 40000.0
+MAX_SURFACE_SAMPLES = 20000
+"""Large meshes (bins) get one sample per 0.25 cm^2, so a footprint the size of a can still holds
+samples of the floor it would land on."""
+ROBOTIQ_STROKE = 0.085
+ROBOTIQ_CLOSED_RAD = 0.8
+"""Approximate linear map from the Robotiq ``finger_joint`` angle to the opening between the pads."""
 EPISODE_LENGTH_S = 3600.0
 """Arena's own timeout is disabled; inspect-robots' max_steps bounds the episode."""
 
@@ -107,6 +117,32 @@ class _LazyImages(Mapping[str, np.ndarray]):
         return len(self._frames())
 
 
+class _LazyPrivileged(Mapping[str, Any]):
+    """:meth:`ArenaEmbodiment._privileged`, computed on first access.
+
+    Every control step makes an observation, but the oracle reads the snapshot only at the end of a
+    motion. Read it while its observation is the latest one: it reports the state at first access.
+    """
+
+    def __init__(self, owner: ArenaEmbodiment):
+        self._owner = owner
+        self._data: dict[str, Any] | None = None
+
+    def _snapshot(self) -> dict[str, Any]:
+        if self._data is None:
+            self._data = self._owner._privileged()
+        return self._data
+
+    def __getitem__(self, key: str) -> Any:
+        return self._snapshot()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._snapshot())
+
+    def __len__(self) -> int:
+        return len(self._snapshot())
+
+
 class ArenaEmbodiment:
     def __init__(
         self,
@@ -154,7 +190,7 @@ class ArenaEmbodiment:
             is_simulated=True,
             capabilities=frozenset({"seedable", "resettable", "privileged_success", "renderable"}),
             docs=(
-                "Franka Panda over a tabletop. Coordinates are meters in the robot base frame: "
+                "Franka Panda arm over a tabletop. Coordinates are meters in the robot base frame: "
                 "+x away from the robot, +y to the robot's left, +z up. yaw turns the gripper about "
                 "the vertical axis (0 = start orientation). gripper: 0 open, 1 closed. "
                 f"Cameras: {', '.join(c.name for c in self.spec.cameras)}."
@@ -206,7 +242,7 @@ class ArenaEmbodiment:
 
         import mrrobo.embodiments.franka_abs_ik  # noqa: F401  (registers the embodiment with Arena)
         from mrrobo.embodiments.cameras import add_cameras
-        from mrrobo.embodiments.ik_layer import read_action_map
+        from mrrobo.embodiments.ik_layer import read_action_map, set_tcp_offset
 
         argv = arena_argv(self.spec)
         # Arena's parser reads sys.argv while it is built (graph specs register their override flags).
@@ -218,7 +254,12 @@ class ArenaEmbodiment:
         builder = get_arena_builder_from_cli(args)
         env_cfg, env_kwargs = builder.build_env_cfg()
         env_cfg.episode_length_s = EPISODE_LENGTH_S
-        add_cameras(env_cfg, max(c.px for c in self.spec.cameras))
+        recorders = getattr(env_cfg, "recorders", None)
+        if recorders is not None:  # Arena names the file to the second: parallel workers collide on its lock
+            recorders.dataset_export_dir_path = str(Path(tempfile.gettempdir()) / "mrrobo-recorder")
+            recorders.dataset_filename = f"dataset_pid{os.getpid()}_{next(_ENV_BUILDS)}"
+        set_tcp_offset(env_cfg)
+        add_cameras(env_cfg, self.spec.cameras)
         env = builder.make_registered(env_cfg=env_cfg, env_kwargs=env_kwargs)
         self._env, self._env_key, self._amap = env, key, read_action_map(env)
         self._local_points = {}
@@ -285,7 +326,8 @@ class ArenaEmbodiment:
                 offset += len(p)
             if verts:
                 points = sample_mesh_surface(np.concatenate(verts), np.concatenate(counts),
-                                             np.concatenate(indices), SURFACE_SAMPLES, np.random.default_rng(0))
+                                             np.concatenate(indices), SURFACE_SAMPLES, np.random.default_rng(0),
+                                             density=SURFACE_DENSITY, max_n=MAX_SURFACE_SAMPLES)
                 lo, hi = points.min(axis=0), points.max(axis=0)
                 logger.info("%s: local bounds %s .. %s (size %s)", name, lo.round(4), hi.round(4), (hi - lo).round(4))
         except Exception:  # noqa: BLE001  (fall back to the origin-based plan, but say so)
@@ -318,12 +360,15 @@ class ArenaEmbodiment:
         hand_pos = geo.to_np(robot.data.body_pos_w)[0, idx]
         hand_quat = geo.to_np(robot.data.body_quat_w)[0, idx]
         root_pos, root_quat = self._root()
-        tcp_w = geo.tcp_from_hand(hand_pos, hand_quat)
+        tcp_w = hand_pos + geo.quat_rotate(hand_quat, np.asarray(self._amap.tcp_offset))
         pos_r, quat_r = geo.world_to_root(tcp_w, hand_quat, root_pos, root_quat)
         return pos_r, quat_r
 
     def _finger_opening(self) -> float:
         robot = self._scene()["robot"]
+        if "finger_joint" in robot.joint_names:  # Robotiq 2F-85: 0 rad = 85 mm open, ~0.8 rad = shut
+            q = float(geo.to_np(robot.data.joint_pos)[0, robot.joint_names.index("finger_joint")])
+            return ROBOTIQ_STROKE * max(0.0, 1.0 - q / ROBOTIQ_CLOSED_RAD)
         ids = robot.find_joints("panda_finger.*")[0]
         return float(geo.to_np(robot.data.joint_pos)[0, ids].sum())
 
@@ -382,7 +427,7 @@ class ArenaEmbodiment:
     def _eef_state(self) -> np.ndarray:
         pos, quat = self._tcp_pose_r()
         assert self._start_quat_r is not None
-        yaw = geo.wrap_angle(geo.yaw_of(quat) - geo.yaw_of(self._start_quat_r))
+        yaw = geo.relative_yaw(quat, self._start_quat_r)
         return np.array([pos[0], pos[1], pos[2], yaw, 1.0 if self._gripper_closed else 0.0])
 
     def _read_cameras(self) -> dict[str, np.ndarray]:
@@ -393,24 +438,120 @@ class ArenaEmbodiment:
             frames[cam.name] = np.clip(rgb, 0, 255).astype(np.uint8)
         return frames
 
+    def _arena_world(self) -> Any | None:
+        return getattr(self._env.unwrapped, "arena_world", None)
+
+    def _corners_to_root(self, lo_w: np.ndarray, hi_w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Axis-aligned bounds, in the robot frame, of a world-frame box."""
+        root_pos, root_quat = self._root()
+        corners = np.array(np.meshgrid(*zip(lo_w, hi_w))).T.reshape(-1, 3)
+        pts = np.array([geo.world_to_root(c, None, root_pos, root_quat)[0] for c in corners])
+        return pts.min(axis=0), pts.max(axis=0)
+
+    def _obstacles_r(self) -> list[tuple[str, np.ndarray, np.ndarray]]:
+        """Robot-frame bounds of the rigid objects on the tabletop (large or far-off entities are skipped)."""
+        world = self._arena_world()
+        out = []
+        for key in self._scene().rigid_objects.keys():
+            try:
+                if world is not None:
+                    aabb = world.get_aabb_w(key)
+                    lo, hi = self._corners_to_root(geo.to_np(aabb.min_point)[0], geo.to_np(aabb.max_point)[0])
+                else:
+                    points = self._surface_points_r(key)
+                    if points is None:
+                        continue
+                    lo, hi = points.min(axis=0), points.max(axis=0)
+            except Exception:  # noqa: BLE001  (an entity without bounds is no obstacle we can plan around)
+                continue
+            if -0.15 < lo[2] - self._table_z < 0.5 and hi[2] - lo[2] < 0.6 and np.all(np.abs(lo[:2]) < 2.0):
+                out.append((key, lo, hi))
+        return out
+
+    def _receptacle_r(self, goal: Any) -> Receptacle | None:
+        """The destination's bounds in its own frame at its live pose, in the robot frame.
+
+        From Arena's world (what ``object_on_destination`` tests) when the env has one, else the
+        axis-aligned bounds of the destination's mesh or prim."""
+        from pxr import Usd, UsdGeom
+
+        world = self._arena_world()
+        root_pos, root_quat = self._root()
+        if goal.destination_prim is None and world is not None:
+            from isaaclab.utils.math import matrix_from_quat
+
+            local = world.get_aabb_in_local_frame(goal.destination)
+            pose = geo.to_np(world.get_pose_w(goal.destination))[0]
+            rot_w = geo.to_np(matrix_from_quat(self._torch.as_tensor(pose[None, 3:7])))[0]
+            pos_r, _ = geo.world_to_root(pose[:3], None, root_pos, root_quat)
+            return Receptacle(lo=geo.to_np(local.min_point)[0], hi=geo.to_np(local.max_point)[0], pos=pos_r,
+                              rot=geo.quat_to_matrix(root_quat).T @ rot_w)
+        if goal.destination_prim is None:
+            points = self._surface_points_r(goal.destination)
+            if points is None:
+                return None
+            lo, hi = points.min(axis=0), points.max(axis=0)
+        else:
+            path = goal.destination_prim.replace("{ENV_REGEX_NS}", "/World/envs/env_0")
+            prim = self._env.unwrapped.sim.stage.GetPrimAtPath(path)
+            box = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_]).ComputeWorldBound(prim)
+            box = box.ComputeAlignedRange()
+            lo, hi = self._corners_to_root(np.asarray(box.GetMin(), dtype=np.float64),
+                                           np.asarray(box.GetMax(), dtype=np.float64))
+        return Receptacle(lo=lo, hi=hi, pos=np.zeros(3), rot=np.eye(3))
+
+    def _goal_completion(self) -> tuple[list[bool | None], bool]:
+        """Per-goal completion from Arena's progress tracker (None where it has no matching subtask),
+        and whether the subtasks must be done in order."""
+        tracker = getattr(self._env.unwrapped, "progress_tracker", None)
+        if tracker is None:
+            return [None] * len(self.spec.goals), False
+        from mrrobo.embodiments.pick_place import goals_from_tracker
+
+        done = [bool(x) for x in geo.to_np(tracker.get_completion_by_subtask())[0].reshape(-1)]
+        subtask = {(g.object, g.destination): g.subtask for g in goals_from_tracker(tracker)}
+        out: list[bool | None] = []
+        for goal in self.spec.goals:
+            i = subtask.get((self._scene_key(goal.object), goal.destination))
+            out.append(None if i is None else done[0 if len(done) == 1 else i])
+        return out, bool(getattr(tracker, "subtasks_are_sequential", False))
+
     def _privileged(self) -> dict[str, Any]:
+        """Planning snapshot for the scripted oracle (``privileged=True``), in the robot frame.
+
+        ``objects``: each goal object's origin ``pos``, ``heading`` (of its x axis), ``com`` (centre of
+        mass) and ``speed``. ``points``: surface samples of the goal objects, destinations and
+        obstacles. ``obstacles``: ``(name, lo, hi)`` bounds of the rigid objects on the tabletop.
+        ``receptacles``: each destination as a :class:`~mrrobo.embodiments.pick_place.Receptacle`.
+        ``destinations``: ``[x, y, top_z]`` of each destination. ``completion``: per goal, from Arena's
+        progress tracker (None if unknown); ``sequential``: goals must be done in order.
+        """
         objects = {}
         for goal in self.spec.goals:
-            pos, quat, _ = self._entity_pose_r(goal.object)
-            rel_yaw = geo.wrap_angle(geo.yaw_of(quat) - geo.yaw_of(self._start_quat_r))
-            objects[goal.object] = {"pos": pos.tolist(), "yaw": rel_yaw}
-            points = self._surface_points_r(goal.object)
-            if points is not None:
-                grasp = plan_grasp(points)
-                objects[goal.object]["grasp"] = {
-                    "center": grasp.center.tolist(),
-                    "yaw": grasp.gripper_yaw(self._finger_heading),
-                    "width": grasp.width,
-                    "top": grasp.top,
-                    "bottom": grasp.bottom,
-                }
-        dests = {g.destination: self._destination_pos_r(g).tolist() for g in self.spec.goals if g.destination}
-        return {"objects": objects, "destinations": dests, "table_z": self._table_z}
+            pos, quat, speed = self._entity_pose_r(goal.object)
+            com = getattr(self._entity(goal.object).data, "root_com_pos_w", None)
+            if com is not None:
+                com = geo.world_to_root(geo.to_np(com)[0], None, *self._root())[0]
+            objects[goal.object] = {"pos": pos, "heading": geo.yaw_of(quat), "com": com, "speed": speed}
+        obstacles = self._obstacles_r()
+        names = [g.object for g in self.spec.goals] + [g.destination for g in self.spec.goals if g.destination]
+        points = {}
+        for name in dict.fromkeys(names + [n for n, _, _ in obstacles]):
+            surface = self._surface_points_r(name)
+            if surface is not None:
+                points[name] = surface
+        completion, sequential = self._goal_completion()
+        return {
+            "objects": objects,
+            "points": points,
+            "obstacles": obstacles,
+            "receptacles": {g.destination: self._receptacle_r(g) for g in self.spec.goals if g.destination},
+            "destinations": {g.destination: self._destination_pos_r(g) for g in self.spec.goals if g.destination},
+            "table_z": self._table_z,
+            "finger_heading": self._finger_heading,
+            "completion": completion,
+            "sequential": sequential,
+        }
 
     def _observation(self, instruction: str | None) -> Any:
         from inspect_robots import Observation
@@ -418,7 +559,7 @@ class ArenaEmbodiment:
         self._step_id += 1
         extra: dict[str, Any] = {"env_step": self._env_step}
         if self.privileged:
-            extra["privileged"] = self._privileged()
+            extra["privileged"] = _LazyPrivileged(self)
         return Observation(
             images=_LazyImages(self, self._step_id),
             state={"eef_state": self._eef_state()},
@@ -450,6 +591,8 @@ class ArenaEmbodiment:
 
     def _randomize(self, seed: int) -> None:
         """Seeded jitter of the goal objects' and distractors' planar pose."""
+        if self.spec.object_xy_jitter == 0 and self.spec.object_yaw_jitter == 0:
+            return  # the Arena task's own placement only (native RoboLab tasks)
         torch = self._torch
         rng = np.random.default_rng(seed)
         names = [g.object for g in self.spec.goals] + list(self.spec.distractors)
@@ -484,6 +627,11 @@ class ArenaEmbodiment:
             self._table_z = float(min(b[:, 2].min() for b in bottoms))
         else:
             self._table_z = min(self._tracker.initial_z.values()) - 0.03
+        # Refine to the median bottom of everything on the tabletop: a goal
+        # object's own lowest sample sits a few mm above the table, and grasps are planned from it.
+        resting = [lo[2] for _, lo, _ in self._obstacles_r()]
+        if resting:
+            self._table_z = float(np.median(resting))
         return self._observation(scene.instruction)
 
     def _settle(self, env: Any) -> None:

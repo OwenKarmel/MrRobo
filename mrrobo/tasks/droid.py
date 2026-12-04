@@ -40,6 +40,64 @@ def native_tasks(root: Path) -> list[tuple[Path, str]]:
     return tasks
 
 
+AGENT_CONTROLLER = "droid_abs_ik"
+"""The same DROID robot (Franka + Robotiq 2F-85, stand, cameras) with Arena's absolute Cartesian IK
+arm, so the LLM agent's ``move_to`` targets drive it directly."""
+CONTROL_HZ = 15.0
+"""RoboLab DROID control rate (sim dt 1/120, decimation 8)."""
+
+
+def agent_spec(root: Path, source: Path, description: str):
+    """An inspect-robots :class:`SceneSpec` for a native RoboLab task, driven by the LLM agent.
+
+    Arena's own placement only (no extra jitter), Arena's success term, the task's own time budget
+    (sum of its subtasks' ``episode_length_s``), 15 tool calls per object (at most 45), and DROID's
+    external and wrist cameras."""
+    from mrrobo.embodiments.scene_spec import Camera, Goal, SceneSpec
+
+    task = yaml.safe_load((root / source).read_text())["task"]
+    params = [sub["params"] for sub in task["subtasks"]]
+    seconds = sum(float(p["episode_length_s"]) for p in params)
+    return SceneSpec(
+        task_name=f"droid-{source.stem}",
+        instruction=description[:1].upper() + description[1:],
+        arena_env=f"spec:{source.as_posix()}",
+        arena_args=(),
+        goals=tuple(Goal(p["pick_up_object"], p["destination_location"]) for p in params),
+        success="arena",
+        embodiment=AGENT_CONTROLLER,
+        cameras=(Camera("external", "external_camera"), Camera("wrist", "wrist_camera")),
+        max_tool_calls=min(15 * len(params), 45),
+        max_env_steps=int(round(seconds * CONTROL_HZ)),
+        control_hz=CONTROL_HZ,
+        workspace_low=(0.20, -0.60, 0.00, -3.1416, 0.0),
+        workspace_high=(0.85, 0.60, 0.60, 3.1416, 1.0),
+        object_xy_jitter=0.0,
+        object_yaw_jitter=0.0,
+        split="train",
+        level=1,
+        metadata={"family": "robolab_droid", "composition": task["composition"], "source": source.as_posix()},
+    )
+
+
+def generate_agent(root: Path, out: Path, names: list[str] | None = None) -> list[Path]:
+    """Agent-format task directories (``environment/scene.json``) for the native catalog, or ``names``."""
+    dirs = []
+    for source, description in native_tasks(root):
+        if names is not None and source.stem not in names:
+            continue
+        spec = agent_spec(root, source, description)
+        task = out / source.stem
+        (task / "environment").mkdir(parents=True, exist_ok=True)
+        (task / "environment" / "scene.json").write_text(spec.to_json() + "\n")
+        (task / "instruction.md").write_text(spec.instruction + "\n")
+        dirs.append(task)
+    missing = set(names or ()) - {d.name for d in dirs}
+    if missing:
+        raise ValueError(f"not in the native DROID catalog: {sorted(missing)}")
+    return dirs
+
+
 def generate_native(root: Path, out: Path, image: str) -> list[Path]:
     dirs = []
     for source, description in native_tasks(root):

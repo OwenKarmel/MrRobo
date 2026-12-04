@@ -1,0 +1,18 @@
+schema_version = "1.4"
+
+[metadata]
+author_name = "mrrobo"
+category = "robotics"
+tags = ["isaac-lab-arena", "robolab", "droid", "llm-agent"]
+
+[verifier]
+timeout_sec = 300.0
+
+[agent]
+timeout_sec = 3600.0
+
+[environment]
+build_timeout_sec = 3600.0
+gpus = 1
+memory_mb = 32768
+cpus = 8

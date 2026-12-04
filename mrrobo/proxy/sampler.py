@@ -63,6 +63,7 @@ class LocalVLLMSampler:
         max_lora_rank: int,
         gpu_memory_utilization: float = 0.55,
         max_images: int = 40,
+        max_num_seqs: int | None = None,
     ):
         from vllm import AsyncEngineArgs
         from vllm.v1.engine.async_llm import AsyncLLM
@@ -78,6 +79,7 @@ class LocalVLLMSampler:
             max_model_len=max_model_len,
             gpu_memory_utilization=gpu_memory_utilization,
             limit_mm_per_prompt={"image": max_images, "video": 0},
+            **({"max_num_seqs": max_num_seqs} if max_num_seqs else {}),
         )
         self.engine = AsyncLLM.from_engine_args(args)
         self.image_pad_id = image_pad_id
@@ -145,4 +147,6 @@ def make_sampler(cfg: Any, renderer: Any) -> Sampler:
         stop_token_ids=[renderer.im_end_id],
         max_model_len=cfg.sampling.max_model_len,
         max_lora_rank=cfg.model.lora_rank,
+        gpu_memory_utilization=cfg.sampling.gpu_memory_utilization,
+        max_num_seqs=cfg.sampling.max_num_seqs,
     )

@@ -1,5 +1,6 @@
-"""Two 256 px RGB cameras on any Arena env: the embodiment's wrist camera, resized, plus a fixed
-front camera facing the robot. Applied to the built env cfg, so stock ``franka_ik`` is unchanged."""
+"""Agent cameras on any Arena env: the embodiment's own cameras, resized, plus (for embodiments
+without a scene camera) a fixed front camera facing the robot. Applied to the built env cfg, so the
+stock embodiments are unchanged."""
 
 from __future__ import annotations
 
@@ -22,26 +23,38 @@ def front_camera_pose(robot_pos: np.ndarray, robot_quat: np.ndarray) -> tuple[tu
     return tuple(float(v) for v in pos), tuple(float(v) for v in quat)
 
 
-def add_cameras(env_cfg: Any, px: int, front_sensor: str = "front_cam", wrist_sensor: str = "wrist_cam") -> None:
+def add_cameras(env_cfg: Any, cameras: Any, front_sensor: str = "front_cam") -> None:
+    """Size every camera the agent sees to its square ``px``; add the fixed front camera if asked for.
+
+    Sensors the env already has (the embodiment's wrist camera, DROID's external cameras) are resized
+    in place. Other RGB cameras the env carries but the agent does not use are cut to 64 px."""
     import isaaclab.sim as sim_utils
     from isaaclab.sensors import CameraCfg
 
     scene = env_cfg.scene
-    wrist = getattr(scene, wrist_sensor, None)
-    assert wrist is not None, f"env has no {wrist_sensor!r}; build it with --enable_cameras"
-    wrist.height = wrist.width = px
-    robot_init = scene.robot.init_state
-    pos, quat = front_camera_pose(np.asarray(robot_init.pos, dtype=float), np.asarray(robot_init.rot, dtype=float))
-    setattr(
-        scene,
-        front_sensor,
-        CameraCfg(
-            prim_path="{ENV_REGEX_NS}/" + front_sensor,
-            update_period=0.0,
-            height=px,
-            width=px,
-            data_types=["rgb"],
-            spawn=sim_utils.PinholeCameraCfg(focal_length=18.0, horizontal_aperture=20.955),
-            offset=CameraCfg.OffsetCfg(pos=pos, rot=quat, convention="world"),
-        ),
-    )
+    wanted = {c.sensor: c.px for c in cameras}
+    for name in dir(scene):
+        cfg = getattr(scene, name, None)
+        if isinstance(cfg, CameraCfg) and name not in wanted:
+            cfg.height = cfg.width = 64
+    for sensor, px in wanted.items():
+        existing = getattr(scene, sensor, None)
+        if existing is not None:
+            existing.height = existing.width = px
+            continue
+        assert sensor == front_sensor, f"env has no camera {sensor!r}; build it with --enable_cameras"
+        robot_init = scene.robot.init_state
+        pos, quat = front_camera_pose(np.asarray(robot_init.pos, dtype=float), np.asarray(robot_init.rot, dtype=float))
+        setattr(
+            scene,
+            front_sensor,
+            CameraCfg(
+                prim_path="{ENV_REGEX_NS}/" + front_sensor,
+                update_period=0.0,
+                height=px,
+                width=px,
+                data_types=["rgb"],
+                spawn=sim_utils.PinholeCameraCfg(focal_length=18.0, horizontal_aperture=20.955),
+                offset=CameraCfg.OffsetCfg(pos=pos, rot=quat, convention="world"),
+            ),
+        )

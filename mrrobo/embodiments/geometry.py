@@ -51,6 +51,15 @@ def yaw_of(q: np.ndarray) -> float:
     return float(np.arctan2(x_axis[1], x_axis[0]))
 
 
+def relative_yaw(q: np.ndarray, start: np.ndarray) -> float:
+    """Turn about the base z axis from ``start`` to ``q`` (the twist of ``q * start^-1`` about z).
+
+    Inverse of :func:`target_quat`. Unlike differencing :func:`yaw_of`, it stays defined when the
+    gripper's x axis points straight down (the Robotiq ``base_link``'s approach axis)."""
+    rel = quat_mul(np.asarray(q, dtype=np.float64), quat_conj(np.asarray(start, dtype=np.float64)))
+    return wrap_angle(2.0 * np.arctan2(rel[2], rel[3]))
+
+
 def wrap_angle(a: float) -> float:
     return float((a + np.pi) % (2 * np.pi) - np.pi)
 
@@ -120,3 +129,20 @@ class Box:
     def contains(self, point: np.ndarray, margin: float = 0.0) -> bool:
         local = quat_to_matrix(self.quat).T @ (np.asarray(point, dtype=np.float64) - self.pos)
         return bool(np.all(local >= self.lo - margin) and np.all(local <= self.hi + margin))
+
+
+def gripper_matrix(heading: float, tilt: float = 0.0, radial: np.ndarray | None = None) -> np.ndarray:
+    """Rotation (columns = gripper x, y, z axes) with the approach axis (+x) down, leaned ``tilt`` rad
+    along the horizontal unit vector ``radial``, and the finger axis (+y) as close as possible to ``heading``."""
+    r = np.zeros(2) if radial is None else np.asarray(radial, dtype=np.float64)
+    a = np.array([np.sin(tilt) * r[0], np.sin(tilt) * r[1], -np.cos(tilt)])
+    a /= np.linalg.norm(a)
+    c = np.array([np.cos(heading), np.sin(heading), 0.0])
+    y = c - (c @ a) * a
+    y /= np.linalg.norm(y)
+    return np.stack([a, y, np.cross(a, y)], axis=1)
+
+
+def nearest_equivalent(heading: float, reference: float) -> float:
+    """Parallel jaws are symmetric under a half turn: pick the copy of ``heading`` closest to ``reference``."""
+    return reference + ((heading - reference + np.pi / 2) % np.pi) - np.pi / 2

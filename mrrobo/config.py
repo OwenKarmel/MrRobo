@@ -32,6 +32,10 @@ class SamplingConfig:
     max_output_tokens: int = 256
     enable_thinking: bool = False
     max_model_len: int = 16384
+    gpu_memory_utilization: float = 0.55
+    """Share of the learner GPU vLLM may claim (it must be free when the engine starts)."""
+    max_num_seqs: int | None = None
+    """vLLM's concurrent-sequence cap (None: vLLM's default); lower it with a small memory share."""
 
 
 @dataclass(frozen=True)

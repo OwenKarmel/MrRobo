@@ -32,6 +32,8 @@ class ActionMap:
     gripper_index: int
     open_value: float = 1.0
     close_value: float = -1.0
+    tcp_offset: tuple[float, float, float] = (0.0, 0.0, 0.107)
+    """TCP in the IK body's frame (the IK term's ``body_offset``): the point ``move_to`` targets."""
 
 
 def native_action(
@@ -70,6 +72,7 @@ def read_action_map(env) -> ActionMap:
     start = 0
     arm = gripper = None
     relative, scale, body = False, None, ""
+    open_value, close_value, tcp_offset = 1.0, -1.0, (0.0, 0.0, 0.107)
     for name, dim in zip(manager.active_terms, manager.action_term_dim, strict=True):
         term = manager.get_term(name)
         if isinstance(term, DifferentialInverseKinematicsAction):
@@ -79,11 +82,33 @@ def read_action_map(env) -> ActionMap:
             assert dim == (6 if relative else 7), f"{name}: unexpected pose action dim {dim}"
             arm, body = slice(start, start + dim), term.cfg.body_name
             scale = np.broadcast_to(np.asarray(term.cfg.scale, dtype=np.float64), (dim,)).copy()
+            offset = term.cfg.body_offset
+            assert offset is not None, f"{name}: the IK body needs a body_offset at the TCP (see set_tcp_offset)"
+            tcp_offset = tuple(float(v) for v in offset.pos)
         elif isinstance(term, BinaryJointAction):
             assert dim == 1, f"{name}: expected a 1-D binary gripper action"
-            gripper = start  # BinaryJointAction closes on a negative command, opens otherwise
+            gripper = start
+            # BinaryJointAction closes on a negative command; DROID's zero-to-one variant closes above 0.5.
+            if type(term).__name__ == "BinaryJointPositionZeroToOneAction":
+                open_value, close_value = 0.0, 1.0
         else:
             raise AssertionError(f"unsupported action term {name!r} ({type(term).__name__})")
         start += dim
     assert arm is not None and gripper is not None, "need one differential-IK arm term and one binary gripper"
-    return ActionMap(start, arm, relative, scale, body, gripper)
+    return ActionMap(start, arm, relative, scale, body, gripper, open_value, close_value, tcp_offset)
+
+
+ROBOTIQ_TCP_OFFSET = (0.131, 0.0, 0.0)
+"""Robotiq 2F-85 ``base_link`` to the fingertip centre: +x is the approach axis."""
+
+
+def set_tcp_offset(env_cfg) -> None:
+    """Give a differential-IK arm without a ``body_offset`` (DROID's ``base_link``) one at the TCP,
+    so absolute ``move_to`` targets are fingertip positions on every embodiment."""
+    from isaaclab.envs.mdp.actions.actions_cfg import DifferentialInverseKinematicsActionCfg
+
+    for name in dir(env_cfg.actions):
+        term = getattr(env_cfg.actions, name, None)
+        if isinstance(term, DifferentialInverseKinematicsActionCfg) and term.body_offset is None:
+            assert term.body_name == "base_link", f"{name}: no TCP offset known for body {term.body_name!r}"
+            term.body_offset = DifferentialInverseKinematicsActionCfg.OffsetCfg(pos=ROBOTIQ_TCP_OFFSET)

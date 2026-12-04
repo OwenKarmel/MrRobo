@@ -28,7 +28,8 @@ KEY_ENV = "MRROBO_EPISODE_KEY"
 
 def make_agent(proxy: str, episode_key: str, agent: dict[str, Any], spec: SceneSpec | None = None) -> Any:
     """The unmodified LLM agent, or with ``agent["teacher"]`` the scripted oracle driving it
-    (:mod:`mrrobo.train.teacher`), which needs ``spec``."""
+    (:mod:`mrrobo.train.teacher`), which needs ``spec``; ``agent["teacher_options"]`` are its
+    :class:`~mrrobo.train.teacher.TeacherOptions`."""
     from inspect_robots_agent import LLMAgentPolicy
 
     kwargs: dict[str, Any] = {}
@@ -37,7 +38,7 @@ def make_agent(proxy: str, episode_key: str, agent: dict[str, Any], spec: SceneS
         from mrrobo.train.teacher import teacher_policy_class
 
         assert spec is not None, "a teacher agent needs the task's scene spec"
-        cls, kwargs = teacher_policy_class(), {"spec": spec}
+        cls, kwargs = teacher_policy_class(), {"spec": spec, "teacher_options": agent.get("teacher_options")}
     return cls(
         **kwargs,
         model="mrrobo",
@@ -64,7 +65,10 @@ def run_episode(embodiment: Any, job: dict[str, Any], proxy: str, log_root: Path
     # The teacher reads the privileged planning snapshot (computed lazily, only when read).
     embodiment.privileged = bool(job.get("agent", {}).get("teacher"))
     task = build_task(spec, [int(job["seed"])])
-    policy = make_agent(proxy, job["episode_key"], {**job.get("agent", {}), "max_tool_calls": spec.max_tool_calls}, spec)
+    agent = {**job.get("agent", {}), "max_tool_calls": spec.max_tool_calls}
+    if agent.get("teacher_options") is not None:  # the teacher's deliberate misses follow the episode seed
+        agent["teacher_options"] = {**agent["teacher_options"], "seed": int(job["seed"])}
+    policy = make_agent(proxy, job["episode_key"], agent, spec)
     log_dir = log_root / job["episode_key"].replace("/", "__")
     logs = inspect_eval(
         task,

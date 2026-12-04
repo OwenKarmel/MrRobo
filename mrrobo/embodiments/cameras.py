@@ -41,6 +41,10 @@ def add_cameras(env_cfg: Any, cameras: Any, front_sensor: str = "front_cam") -> 
         existing = getattr(scene, sensor, None)
         if existing is not None:
             existing.height = existing.width = px
+            # Refresh the pose before every render (Isaac Lab otherwise keeps the pose from
+            # initialization), so a moving camera's pose matches its frame (the teacher projects
+            # into the wrist image with it).
+            existing.update_latest_camera_pose = True
             continue
         assert sensor == front_sensor, f"env has no camera {sensor!r}; build it with --enable_cameras"
         robot_init = scene.robot.init_state

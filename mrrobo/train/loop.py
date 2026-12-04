@@ -174,6 +174,9 @@ class RLRun:
         params = {"temperature": s.temperature, "image_horizon": a.image_horizon, "max_speed_frac": a.max_speed_frac}
         if self.teacher_only:
             params["teacher"] = True
+            options = self.cfg.demos.teacher_options()
+            if options:  # only when set, so the original demonstrations' jobs are unchanged
+                params["teacher_options"] = options
         return params
 
     async def start(self) -> None:

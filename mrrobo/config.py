@@ -117,6 +117,30 @@ class DemosConfig:
     seeds_per_task: int = 20
     seed_start: int = 0
     """Seeds ``seed_start .. seed_start + seeds_per_task - 1`` of every train task."""
+    # The teacher's options (mrrobo.train.teacher.TeacherOptions); the defaults reproduce the
+    # original demonstrations.
+    grounded_notes: bool = False
+    """Approach notes give the target's pixel in the scene camera image and the resulting x, y."""
+    note_first: bool = False
+    """``note`` before ``targets``/``seconds`` in every call's arguments."""
+    approach_error: tuple[float, float] = (0.0, 0.0)
+    """Range (m) of the deliberate horizontal miss of the first approach over an object, which a
+    wrist-camera correction then fixes; (0, 0) for none."""
+    correct_place: bool = False
+    """Also miss and correct the approach over the destination."""
+    settle_s: float = 1.0
+    """Pause after a deliberate miss, so the arm reaches it before the wrist image is read."""
+    reserve_calls_per_goal: int = 10
+    """A miss is injected only if this many calls stay free for every other unfinished goal."""
+
+    def teacher_options(self) -> dict[str, Any]:
+        """The non-default teacher options, as job parameters."""
+        defaults = DemosConfig()
+        keys = ("grounded_notes", "note_first", "approach_error", "correct_place", "settle_s", "reserve_calls_per_goal")
+        out = {k: getattr(self, k) for k in keys if getattr(self, k) != getattr(defaults, k)}
+        if "approach_error" in out:
+            out["approach_error"] = list(out["approach_error"])
+        return out
 
 
 @dataclass(frozen=True)

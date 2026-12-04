@@ -551,7 +551,26 @@ class ArenaEmbodiment:
             "finger_heading": self._finger_heading,
             "completion": completion,
             "sequential": sequential,
+            "cameras": self._camera_models(),
         }
+
+    def _camera_models(self) -> dict[str, Any]:
+        """Each agent camera as a :class:`~mrrobo.embodiments.projection.CameraModel` in the robot
+        frame, from the live sensor (intrinsics for the image the agent gets, pose at this step)."""
+        from mrrobo.embodiments.projection import CameraModel
+
+        def arr(value: Any) -> np.ndarray:
+            return geo.to_np(getattr(value, "torch", value))
+
+        sensors = self._scene().sensors
+        root_pos, root_quat = self._root()
+        out = {}
+        for cam in self.spec.cameras:
+            data = sensors[cam.sensor].data
+            pos_r, quat_r = geo.world_to_root(arr(data.pos_w)[0], arr(data.quat_w_ros)[0], root_pos, root_quat)
+            height, width = data.image_shape
+            out[cam.name] = CameraModel.from_pose(arr(data.intrinsic_matrices)[0], pos_r, quat_r, width, height)
+        return out
 
     def _observation(self, instruction: str | None) -> Any:
         from inspect_robots import Observation

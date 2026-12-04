@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -85,6 +85,8 @@ class Waypoint:
     slow_end: float = 0.0
     hold_s: float = 0.0
     label: str = ""
+    info: Any = field(default=None, compare=False)
+    """What the move is for, for whoever narrates it (see :meth:`OraclePolicy._approach`)."""
 
 
 def motion(start: np.ndarray, wp: Waypoint, control_hz: float) -> list[np.ndarray]:
@@ -174,7 +176,7 @@ class OraclePolicy:
             return ActionChunk(actions=(), terminal=Termination("done", "oracle script complete"))
         self.calls += 1
         target = np.clip(np.asarray(wp.target, dtype=np.float64), self._low, self._high)
-        wp = Waypoint(target, wp.speed, wp.slow_start, wp.slow_end, wp.hold_s, wp.label)
+        wp = replace(wp, target=target)
         assert self._current is not None
         steps = motion(self._current, wp, self.spec.control_hz)
         self._current = target
@@ -254,6 +256,12 @@ class OraclePolicy:
         assert self._current is not None
         yield self._wp(self._current[:3], hold_s=FINISH_WAIT_S, label="wait for the success check")
 
+    def _approach(self, wp: Waypoint, index: int, goal, kind: str, point: np.ndarray) -> Iterator[Waypoint]:
+        """The move to the hover point above the grasp (``kind`` "grasp") or above the release spot
+        ("place"); ``point`` is the grasp centre or the release spot on the destination. A hook for
+        narrated variants (:class:`mrrobo.train.teacher.OracleTeacher`); here a single move."""
+        yield wp
+
     def _pick_place(self, index: int, goal) -> Iterator[Waypoint]:
         assert self._current is not None
         name = goal.object
@@ -274,7 +282,8 @@ class OraclePolicy:
             yield self._gripper(False, OPEN_S)
         if start[2] < hover_z - 0.01:
             yield self._wp([start[0], start[1], hover_z], label="rise")
-        yield self._wp([cx, cy, hover_z], yaw, hold_s=TRANSIT_SETTLE_S, label="above the grasp")
+        yield from self._approach(self._wp([cx, cy, hover_z], yaw, hold_s=TRANSIT_SETTLE_S, label="above the grasp"),
+                                  index, goal, "grasp", np.array([cx, cy, gz]))
         yield self._wp([cx, cy, gz], slow_end=SLOW_ZONE, hold_s=SETTLE_S, label="descend")
         yield self._gripper(True, CLOSE_S)
 
@@ -350,8 +359,9 @@ class OraclePolicy:
         if self._current[2] < carry_z - 0.01:
             yield self._wp([self._current[0], self._current[1], carry_z], label="rise to carry height")
         carry_z = max(carry_z, float(self._current[2]))
-        yield self._wp([target_xy[0], target_xy[1], carry_z], place_yaw, speed=FAST * 0.8,
-                       hold_s=TRANSIT_SETTLE_S, label="carry")
+        yield from self._approach(self._wp([target_xy[0], target_xy[1], carry_z], place_yaw, speed=FAST * 0.8,
+                                           hold_s=TRANSIT_SETTLE_S, label="carry"),
+                                  index, goal, "place", np.array([drop_xy[0], drop_xy[1], receptacle.top]))
         yield self._wp([target_xy[0], target_xy[1], release_z], speed=SLOW * 1.5, hold_s=SETTLE_S, label="lower")
         yield self._gripper(False, RELEASE_WAIT_S)
         retreat_z = max(release_z + 0.05, receptacle.top + CLEARANCE + 0.03)

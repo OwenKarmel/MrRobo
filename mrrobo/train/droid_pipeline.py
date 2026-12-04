@@ -80,15 +80,21 @@ async def _episodes(run: Any, groups: list[tuple[str, int]], tag: str, out: Path
     jobs.result()
 
 
+STAGES = ("nearby", "grasp", "lift", "transport")
+
+
 def _summary(rows: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
+    """Per task: success and partial-credit means, each subtask stage's rate, infra errors."""
     out: dict[str, dict[str, float]] = {}
     for r in rows:
-        d = out.setdefault(r["task"], {"n": 0, "success": 0, "partial": 0.0, "infra": 0})
+        d = out.setdefault(r["task"], {"n": 0, "success": 0, "partial": 0.0, "infra": 0, **dict.fromkeys(STAGES, 0)})
         d["n"] += 1
         d["success"] += bool(r.get("success"))
         d["partial"] += float(r.get("partial_score") or 0.0)
         d["infra"] += r.get("status") == "infra_error"
-    return {t: {"n": d["n"], "success": round(d["success"] / d["n"], 3), "partial": round(d["partial"] / d["n"], 3),
+        for s in STAGES:
+            d[s] += bool(r.get(s))
+    return {t: {"n": d["n"], **{m: round(d[m] / d["n"], 3) for m in ("success", "partial", *STAGES)},
                 "infra": d["infra"]} for t, d in sorted(out.items())}
 
 

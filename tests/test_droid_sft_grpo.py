@@ -43,8 +43,8 @@ def test_success_tiebreak_reward():
     from mrrobo.reward import EpisodeOutcome, episode_reward
 
     base = dict(scene_id="s", seed=0, llm_calls=5, malformed_calls=1, status="scored")
-    lifted = EpisodeOutcome(success=False, grasp=True, lift=True, transport=False, **base)
-    solved = EpisodeOutcome(success=True, grasp=True, lift=True, transport=True, **base)
+    lifted = EpisodeOutcome(success=False, nearby=True, grasp=True, lift=True, transport=False, **base)
+    solved = EpisodeOutcome(success=True, nearby=True, grasp=True, lift=True, transport=True, **base)
     assert episode_reward(solved, "success_tiebreak", 0.05, 0.1) == pytest.approx(0.95)
     assert episode_reward(lifted, "success_tiebreak", 0.05, 0.1) == pytest.approx(0.1 * lifted.partial_score - 0.05)
 

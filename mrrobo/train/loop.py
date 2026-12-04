@@ -48,8 +48,7 @@ def discover_tasks(tasks_dir: Path, split: str | None) -> dict[str, SceneSpec]:
 def outcome_from_result(result: dict[str, Any]) -> EpisodeOutcome | None:
     if result.get("status") in (None, "infra_error") or "outcome" not in result:
         return None
-    data = {k: v for k, v in result["outcome"].items() if k != "partial_score"}
-    return EpisodeOutcome(**data)
+    return EpisodeOutcome.from_json(result["outcome"])
 
 
 class WorkerPool:
@@ -276,13 +275,16 @@ class RLRun:
     def per_task(records: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
         out: dict[str, dict[str, float]] = {}
         for r in records:
-            d = out.setdefault(Path(r["job"].task_dir).name, {"n": 0, "success": 0.0, "partial": 0.0, "malformed": 0.0})
+            stages = ("nearby", "grasp", "lift", "transport")
+            d = out.setdefault(Path(r["job"].task_dir).name, {"n": 0, "success": 0.0, "partial": 0.0, "malformed": 0.0,
+                                                               **dict.fromkeys(stages, 0.0)})
             d["n"] += 1
             d["success"] += r["outcome"].success
             d["partial"] += r["outcome"].partial_score
             d["malformed"] += r["outcome"].malformed_calls
-        return {k: {"n": d["n"], **{m: round(d[m] / d["n"], 3) for m in ("success", "partial", "malformed")}}
-                for k, d in sorted(out.items())}
+            for s in stages:
+                d[s] += getattr(r["outcome"], s)
+        return {k: {"n": d["n"], **{m: round(d[m] / d["n"], 3) for m in d if m != "n"}} for k, d in sorted(out.items())}
 
     async def train_step(self, step: int) -> None:
         from mrrobo.train.trainer import TrainEpisode, make_trainer

@@ -59,7 +59,7 @@ class RewardConfig:
     mode: RewardMode = "partial"
     malformed_penalty: float = 0.05
     tiebreak_weight: float = 0.1
-    """``success_tiebreak``: 1 on success, else this times the partial (grasp/lift/transport) credit."""
+    """``success_tiebreak``: 1 on success, else this times the partial (nearby/grasp/lift/transport) credit."""
 
 
 @dataclass(frozen=True)

@@ -22,8 +22,11 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-SUBTASKS = ("grasp", "lift", "transport")
-PARTIAL_CREDIT = {"grasp": 0.1, "lift": 0.1, "transport": 0.2}
+SUBTASKS = ("nearby", "grasp", "lift", "transport")
+PARTIAL_CREDIT = {"nearby": 0.1, "grasp": 0.05, "lift": 0.1, "transport": 0.2}
+"""``nearby`` is the loose check formerly called "grasp" (same 0.1); ``grasp`` is the strict test
+(the object between the finger pads; mrrobo.embodiments.predicates), worth 0.05 more, so the
+cumulative credit runs nearby 0.1 < grasp 0.15 < lift 0.2-0.25 < transport 0.4 (the cap)."""
 PARTIAL_CAP = 0.4
 """Near-miss credit is capped below a success."""
 
@@ -43,6 +46,7 @@ class EpisodeOutcome:
     seed: int | None
     success: bool
     grasp: bool
+    """The strict grasp test (False in results from before it existed)."""
     lift: bool
     transport: bool
     llm_calls: int
@@ -50,12 +54,23 @@ class EpisodeOutcome:
     status: str
     """'scored', 'policy_error' (the agent gave up after repeated malformed calls) or 'infra_error'."""
     error: str | None = None
+    nearby: bool = False
+    """The loose check formerly called "grasp": closed with the fingers stopped near the object."""
 
     @property
     def partial_score(self) -> float:
         if self.success:
             return 1.0
         return min(PARTIAL_CAP, sum(PARTIAL_CREDIT[s] for s in SUBTASKS if getattr(self, s)))
+
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any]) -> EpisodeOutcome:
+        """From :meth:`to_json` output, including results written before the strict grasp test
+        existed: their ``grasp`` was the loose check, so it becomes ``nearby``."""
+        data = {k: v for k, v in data.items() if k != "partial_score"}
+        if "nearby" not in data:
+            data["nearby"], data["grasp"] = bool(data.get("grasp")), False
+        return cls(**data)
 
     def to_json(self) -> dict[str, Any]:
         return {**asdict(self), "partial_score": self.partial_score}
@@ -156,12 +171,14 @@ def outcomes_from_scene_result(sample: Any) -> list[EpisodeOutcome]:
         llm_calls = int((meta.get("llm_usage") or {}).get("llm_calls", 0))
         if scores and scores.get(SCORE_SUCCESS) is not None:
             chunks = int(scores.get(SCORE_CHUNKS) or 0)
+            legacy = _SCORE_SUBTASK["nearby"] not in scores  # before the strict test: lb_grasp was the loose check
             outcomes.append(
                 EpisodeOutcome(
                     scene_id=scene_id,
                     seed=seed,
                     success=bool(scores[SCORE_SUCCESS]),
-                    grasp=bool(scores.get(_SCORE_SUBTASK["grasp"])),
+                    nearby=bool(scores.get(_SCORE_SUBTASK["grasp" if legacy else "nearby"])),
+                    grasp=False if legacy else bool(scores.get(_SCORE_SUBTASK["grasp"])),
                     lift=bool(scores.get(_SCORE_SUBTASK["lift"])),
                     transport=bool(scores.get(_SCORE_SUBTASK["transport"])),
                     llm_calls=llm_calls,

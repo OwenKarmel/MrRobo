@@ -53,28 +53,51 @@ def outcome_from_result(result: dict[str, Any]) -> EpisodeOutcome | None:
 
 
 class WorkerPool:
-    """Simulator processes pinned to their GPU with CUDA_VISIBLE_DEVICES."""
+    """Simulator processes pinned to their GPU with CUDA_VISIBLE_DEVICES.
 
-    def __init__(self, cfg: RunConfig, proxy_url: str, log_dir: Path):
-        self.procs: list[subprocess.Popen] = []
+    A worker that exits (Isaac's RTX renderer crashes now and then) is restarted, and
+    ``on_restart(worker_id)`` hands its in-flight jobs back to the queue; more than
+    ``max_restarts`` exits in total ends the run."""
+
+    def __init__(self, cfg: RunConfig, proxy_url: str, log_dir: Path,
+                 on_restart: Any = None, max_restarts: int = 20):
+        self.procs: dict[str, subprocess.Popen] = {}
+        self._spawn_args: dict[str, tuple[list[str], dict[str, str], Path]] = {}
+        self.on_restart = on_restart
+        self.max_restarts = max_restarts
+        self.restarts = 0
         log_dir.mkdir(parents=True, exist_ok=True)
         for gpu, count in cfg.workers.per_gpu.items():
             for i in range(count):
                 wid = f"g{gpu}w{i}"
                 env = {**os.environ, "CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": str(gpu)}
-                out = open(log_dir / f"{wid}.log", "ab")
                 cmd = [cfg.workers.worker_python, "-m", "mrrobo.train.worker", "--proxy", proxy_url, "--worker-id", wid,
                        "--log-root", str(log_dir.parent / "eval_logs")]
-                self.procs.append(subprocess.Popen(cmd, env=env, stdout=out, stderr=subprocess.STDOUT))
+                self._spawn_args[wid] = (cmd, env, log_dir / f"{wid}.log")
+                self._spawn(wid)
+
+    def _spawn(self, wid: str) -> None:
+        cmd, env, log = self._spawn_args[wid]
+        with open(log, "ab") as out:
+            self.procs[wid] = subprocess.Popen(cmd, env=env, stdout=out, stderr=subprocess.STDOUT)
 
     def check(self) -> None:
-        dead = [p.args for p in self.procs if p.poll() is not None]
-        assert not dead, f"workers exited: {dead}"
+        for wid, p in list(self.procs.items()):
+            if p.poll() is None:
+                continue
+            self.restarts += 1
+            if self.restarts > self.max_restarts:
+                raise RuntimeError(f"worker {wid} exited with {p.returncode}; {self.restarts} worker exits in total")
+            logger.warning("worker %s exited with %s; restarting it (%d/%d)", wid, p.returncode,
+                           self.restarts, self.max_restarts)
+            if self.on_restart is not None:
+                self.on_restart(wid)
+            self._spawn(wid)
 
     def stop(self) -> None:
-        for p in self.procs:
+        for p in self.procs.values():
             p.terminate()
-        for p in self.procs:
+        for p in self.procs.values():
             try:
                 p.wait(timeout=60)
             except subprocess.TimeoutExpired:
@@ -158,7 +181,8 @@ class RLRun:
         self._build()
         self._server = asyncio.create_task(self._serve())
         await asyncio.sleep(2)
-        self._pool = WorkerPool(self.cfg, self.proxy_url, self.run_dir / "workers")
+        self._pool = WorkerPool(self.cfg, self.proxy_url, self.run_dir / "workers",
+                                on_restart=self.proxy.jobs.release_worker)
         if self.cfg.model.init_adapter and not self.teacher_only:
             await self.proxy.wake(("init", str(self.cfg.model.init_adapter)))
 

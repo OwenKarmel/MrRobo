@@ -89,6 +89,12 @@ class TrainConfig:
     samples groups from the curriculum."""
     min_kept_groups: int = 0
     """With a schedule: if fewer groups than this are kept, run spare rows once to top up."""
+    prestart_spares: bool = False
+    """With a schedule and ``min_kept_groups``: queue the next ``min_kept_groups`` spare groups
+    behind the planned ones, so idle workers run them while the slowest planned episodes finish.
+    Once the planned groups are in, the same top-up rule applies (the first ``min_kept_groups - kept``
+    spares are used, in order); unneeded spares still queued are cancelled, and ones already running
+    are discarded. Only which wall-clock round the spares run in changes."""
     stop_after_hours: float | None = None
     """Stop after the step during which this much wall-clock time has passed (adapter saved)."""
     start_step: int = 0

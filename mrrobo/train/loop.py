@@ -201,8 +201,7 @@ class RLRun:
 
     # ------------------------------------------------------------------ rollouts
 
-    async def rollouts(self, groups: list[tuple[str, int]], group_size: int, tag: str) -> list[dict[str, Any]]:
-        """Run every group; returns one record per finished episode (infra errors excluded)."""
+    def _jobs(self, groups: list[tuple[str, int]], group_size: int, tag: str) -> list[Job]:
         jobs = []
         for g, (task_dir, seed) in enumerate(groups):
             group_id = f"{tag}-g{g}"
@@ -210,11 +209,15 @@ class RLRun:
                 jid = f"{group_id}-e{k}"
                 jobs.append(Job(job_id=jid, group_id=group_id, task_dir=task_dir, seed=seed,
                                 episode_key=f"{tag}/{jid}-{uuid.uuid4().hex[:6]}", agent=self._agent_params()))
-        await self.proxy.jobs.submit(jobs)
-        results = await self.proxy.jobs.wait_all(
+        return jobs
+
+    async def _wait(self, jobs: list[Job]) -> dict[str, dict[str, Any]]:
+        return await self.proxy.jobs.wait_all(
             [j.job_id for j in jobs], self.cfg.workers.episode_timeout_s,
             check_workers=self._pool.check if self._pool is not None else None,
         )
+
+    def _records(self, jobs: list[Job], results: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         records = []
         for job in jobs:
             result = results[job.job_id]
@@ -232,6 +235,23 @@ class RLRun:
             records.append({"job": job, "outcome": outcome, "reward": reward, "path": path, "wall_s": result.get("wall_s"),
                             "teacher_clean": result.get("teacher_clean")})
         return records
+
+    async def rollouts(self, groups: list[tuple[str, int]], group_size: int, tag: str) -> list[dict[str, Any]]:
+        """Run every group; returns one record per finished episode (infra errors excluded)."""
+        jobs = self._jobs(groups, group_size, tag)
+        await self.proxy.jobs.submit(jobs)
+        return self._records(jobs, await self._wait(jobs))
+
+    async def _discard(self, jobs: list[Job]) -> None:
+        """Cancel these jobs if still queued, wait for the ones already running, drop all their data."""
+        dropped = set(await self.proxy.jobs.cancel_pending([j.job_id for j in jobs]))
+        running = [j for j in jobs if j.job_id not in dropped]
+        results = await self._wait(running) if running else {}
+        for job in jobs:
+            self.proxy.store.pop(job.episode_key)
+            key = results.get(job.job_id, {}).get("episode_key")
+            if key:
+                self.proxy.store.pop(key)
 
     # ------------------------------------------------------------------ steps
 
@@ -264,12 +284,17 @@ class RLRun:
             return [(t, self.rng.randrange(*self.train_tasks[t].seed_range)) for t in tasks]
         return [(self._task_path(r["task"]), int(r["seed"])) for r in self.schedule if r["step"] == step + 1]
 
-    def _spare_groups(self, n: int) -> list[tuple[str, int]]:
+    def _peek_spare_groups(self, n: int) -> list[tuple[str, int]]:
+        """The next ``n`` unused spare rows, without using them."""
         assert self.schedule is not None
         last = max(r["step"] for r in self.schedule if not r.get("spare"))
         spares = [r for r in self.schedule if r["step"] > last][self._spares_used : self._spares_used + n]
-        self._spares_used += len(spares)
         return [(self._task_path(r["task"]), int(r["seed"])) for r in spares]
+
+    def _spare_groups(self, n: int) -> list[tuple[str, int]]:
+        spares = self._peek_spare_groups(n)
+        self._spares_used += len(spares)
+        return spares
 
     def _advantages(self, records: list[dict[str, Any]]) -> tuple[dict[str, float], int]:
         scored = [Scored(r["job"].episode_key, r["job"].group_id, r["reward"], r["outcome"].success)
@@ -294,12 +319,30 @@ class RLRun:
         cfg = self.cfg
         t0 = time.monotonic()
         groups = self._planned_groups(step)
-        records = await self.rollouts(groups, cfg.train.group_size, f"step{step:03d}")
+        prestart = self.schedule is not None and cfg.train.prestart_spares and cfg.train.min_kept_groups > 0
+        spare_jobs: list[Job] = []
+        planned_jobs = self._jobs(groups, cfg.train.group_size, f"step{step:03d}")
+        await self.proxy.jobs.submit(planned_jobs)
+        if prestart:  # queued behind the planned jobs; the spares they are is decided below
+            ahead = self._peek_spare_groups(cfg.train.min_kept_groups)
+            spare_jobs = self._jobs(ahead, cfg.train.group_size, f"step{step:03d}t")
+            await self.proxy.jobs.submit(spare_jobs)
+        records = self._records(planned_jobs, await self._wait(planned_jobs))
         advantages, dropped = self._advantages(records)
         kept = len({r["job"].group_id for r in records if r["job"].episode_key in advantages})
         topped_up = 0
-        if self.schedule is not None and kept < cfg.train.min_kept_groups:
-            extra = self._spare_groups(cfg.train.min_kept_groups - kept)
+        need = cfg.train.min_kept_groups - kept if self.schedule is not None else 0
+        if prestart:
+            n = min(max(need, 0), len(spare_jobs) // cfg.train.group_size)
+            used = spare_jobs[: n * cfg.train.group_size]
+            await self._discard(spare_jobs[n * cfg.train.group_size :])
+            if used:
+                self._spares_used += n
+                topped_up = n
+                records += self._records(used, await self._wait(used))
+                advantages, dropped = self._advantages(records)
+        elif need > 0:
+            extra = self._spare_groups(need)
             if extra:
                 topped_up = len(extra)
                 records += await self.rollouts(extra, cfg.train.group_size, f"step{step:03d}t")

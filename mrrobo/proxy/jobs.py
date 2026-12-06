@@ -69,6 +69,14 @@ class JobQueue:
                     return job
         return self._pending.popleft()
 
+    async def cancel_pending(self, job_ids: list[str]) -> list[str]:
+        """Drop these jobs if no worker has taken them yet; returns the ids that were dropped."""
+        wanted = set(job_ids)
+        async with self._cv:
+            dropped = [j.job_id for j in self._pending if j.job_id in wanted]
+            self._pending = deque(j for j in self._pending if j.job_id not in wanted)
+        return dropped
+
     def complete(self, result: dict[str, Any]) -> None:
         job_id = result["job_id"]
         entry = self._inflight.pop(job_id, None)

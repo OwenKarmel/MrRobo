@@ -203,3 +203,76 @@ def test_resume_runs_the_remaining_steps_with_their_schedule_rows_and_unused_spa
     run.cfg = dataclasses.replace(cfg, train=dataclasses.replace(cfg.train, start_step=20))
     with pytest.raises(AssertionError):
         asyncio.run(run.run())
+
+
+def test_prestarted_spares_top_up_like_the_sequential_rule(tmp_path, monkeypatch):
+    """With train.prestart_spares the spares run alongside the planned groups, but only the first
+    ``min_kept_groups - kept`` are used (in schedule order); the rest are cancelled or discarded."""
+    import asyncio
+    import dataclasses
+    import time
+
+    import mrrobo.train.trainer as trainer_mod
+    from mrrobo.config import RunConfig, TrainConfig
+    from mrrobo.proxy.jobs import JobQueue
+    from mrrobo.train.loop import RLRun
+
+    train = dataclasses.replace(TrainConfig(), steps=1, group_size=2, groups_per_step=2, min_kept_groups=2,
+                                keep="success_spread", prestart_spares=True)
+    cfg = RunConfig(name="r", train=train)
+    run = object.__new__(RLRun)
+    run.cfg, run.started, run.run_dir = cfg, time.monotonic(), tmp_path
+    run._pool = None
+    run.train_tasks = {"/t/task_a": None}
+    run.schedule = [{"step": 1, "task": "task_a", "seed": s} for s in (1, 2)]
+    run.schedule += [{"step": 2, "task": "task_a", "seed": 100 + i, "spare": True} for i in range(4)]
+    run._spares_used = 0
+    run.curriculum = types.SimpleNamespace(record=lambda *a: False, state=lambda: {})
+    run._agent_params = lambda: {}
+    logged = []
+    run._log = logged.append
+    queue = JobQueue()
+    finished = []
+
+    def finish_episode(key, extra):
+        d = tmp_path / key.replace("/", "__")
+        d.mkdir(parents=True)
+        (d / "episode.json").write_text(json.dumps({"num_tokens": 1}))
+        finished.append(key)
+        return d
+
+    async def nop(*a):
+        pass
+
+    run.proxy = types.SimpleNamespace(jobs=queue, store=types.SimpleNamespace(pop=lambda k: None),
+                                      finish_episode=finish_episode, sleep=nop, wake=nop)
+    trained = []
+    monkeypatch.setattr(trainer_mod, "make_trainer", lambda c: types.SimpleNamespace(
+        train_step=lambda batch, *a: trained.append(batch) or {},
+        save_adapter=lambda p: p, offload=lambda: None))
+    run.trainer = None
+
+    async def worker():
+        while True:
+            job = await queue.next("w")
+            if job is None:
+                continue
+            # planned seed 1 differs in success (kept), seed 2 does not; every spare differs
+            k = int(job["job_id"].rsplit("-e", 1)[1])
+            success = (job["seed"] == 1 or job["seed"] >= 100) and k == 0
+            out = {"scene_id": "s", "seed": job["seed"], "success": success, "grasp": False, "lift": False,
+                   "transport": False, "llm_calls": 1, "malformed_calls": 0, "status": "scored"}
+            queue.complete({"job_id": job["job_id"], "status": "scored", "outcome": out})
+
+    async def main():
+        w = asyncio.create_task(worker())
+        await run.train_step(0)
+        w.cancel()
+
+    asyncio.run(main())
+    row = logged[-1]
+    assert row["topped_up"] == 1 and row["spares_used"] == 1 and run._spares_used == 1
+    assert row["episodes"] == 6  # 2 planned groups + the first spare group, 2 tries each
+    assert sorted({k.split("/")[1].split("-e")[0] for k in finished}) == ["step000-g0", "step000-g1", "step000t-g0"]
+    assert len(trained[0]) == 4  # planned g0 and spare g0 kept
+    assert run._peek_spare_groups(1) == [("/t/task_a", 101)]

@@ -31,8 +31,8 @@ agent:
                               # token log is the whole episode (a horizon would truncate the log)
   camera_px: 256
 workers:
-  per_gpu: {1: 3}             # GPU 0 is left to vLLM and the learner: with a simulator there too,
-                              # training on the longest episodes (~21k tokens, 90 images) ran out of memory
+  per_gpu: {1: 6}             # Modal L40S:2 (the only feasible layout measured; 1xL40S and 2xL4 OOM in
+                              # training): GPU 0 = vLLM + learner, 6 sims on GPU 1 (peaked 45.2 of 46 GB)
   learner_gpu: 0
   episode_timeout_s: 3600
 reward:

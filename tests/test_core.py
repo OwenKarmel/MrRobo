@@ -326,3 +326,43 @@ def test_verify_summary_survives_a_close_that_ends_the_process(tmp_path, monkeyp
     with pytest.raises(SystemExit):
         verify.verify_all(tmp_path, reported.extend)
     assert json.loads((tmp_path / "acceptance.json").read_text()) == reported == [{"task": "a", "accepted": True}]
+
+
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+def test_chunked_token_logprobs_match_full(dtype):
+    """Chunked vocabulary projection + log-softmax = the unchunked one, values and gradients."""
+    torch = pytest.importorskip("torch")
+    from mrrobo.train.trainer import chunked_token_logprobs
+
+    torch.manual_seed(0)
+    dt = getattr(torch, dtype)
+    n, d, vocab = 37, 16, 101
+    head = torch.nn.Linear(d, vocab, bias=False).to(dt)
+    hidden = torch.randn(n, d, dtype=dt)
+    targets = torch.randint(0, vocab, (n,))
+    weights = torch.randn(n)
+
+    def grads(fn):
+        h = hidden.clone().requires_grad_(True)
+        head.zero_grad(set_to_none=True)
+        out = fn(h)
+        (out * weights).sum().backward()
+        return out.detach(), h.grad.detach().float(), head.weight.grad.detach().float()
+
+    def full(h):  # the previous implementation
+        logp = torch.log_softmax(head(h).float(), dim=-1)
+        return logp.gather(-1, targets[:, None])[:, 0]
+
+    ref = grads(full)
+    for chunk in (1, 5, 37, 512):
+        got = grads(lambda h: chunked_token_logprobs(h, head, targets, chunk=chunk))
+        assert got[0].dtype == torch.float32 and got[0].shape == (n,)
+        assert torch.allclose(got[0], ref[0], atol=1e-5, rtol=1e-5)  # log-probs
+        assert torch.allclose(got[1], ref[1], atol=1e-5, rtol=1e-5)  # d/d hidden (reaches the LoRA)
+        # d/d head weight: in bf16 the per-chunk partial sums round once more (1 ulp); lm_head is
+        # frozen in training, so this gradient is never used.
+        atol, rtol = (1e-5, 1e-5) if dtype == "float32" else (0.05, 0.02)
+        assert torch.allclose(got[2], ref[2], atol=atol, rtol=rtol)
+    with torch.no_grad():
+        assert torch.allclose(chunked_token_logprobs(hidden, head, targets, chunk=4), full(hidden), atol=1e-5)
+    assert chunked_token_logprobs(hidden[:0], head, targets[:0]).shape == (0,)

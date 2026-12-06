@@ -2,7 +2,8 @@
 
 Each training episode is one sequence (prompt and sampled tokens interleaved, full image
 history), read from the proxy's token log. Logits are computed only at positions that predict a
-sampled token (``logits_to_keep``): full-vocabulary logits over ~11.5k positions would need ~11 GB.
+sampled token, and the vocabulary projection runs in chunks of positions (``chunked_token_logprobs``):
+full-vocabulary logits over ~11.5k positions would need ~11 GB.
 """
 
 from __future__ import annotations
@@ -129,10 +130,13 @@ class LocalTrainer:
             # returns alongside input_ids; the episode log has only the ids, so rebuild it.
             image_token = self.processor.tokenizer.convert_tokens_to_ids("<|image_pad|>")
             inputs["mm_token_type_ids"] = (ids == image_token).to(torch.int32)
-        logits = self.model(**inputs).logits[0].float()
-        logp = torch.log_softmax(logits, dim=-1)
+        # The backbone's final hidden states at the kept positions; the vocabulary projection and
+        # log-softmax run in chunks (chunked_token_logprobs) instead of over all positions at once.
+        lm = self.model.get_base_model() if hasattr(self.model, "get_base_model") else self.model
+        del inputs["logits_to_keep"]
+        hidden = lm.model(**inputs, use_cache=False)[0][0, keep]
         target_ids = ids[0, torch.as_tensor(targets, device=self.device)]
-        token_logp = logp.gather(-1, target_ids[:, None])[:, 0]
+        token_logp = chunked_token_logprobs(hidden, lm.lm_head, target_ids)
         sampler = torch.as_tensor(ep["sampler_logprobs"][targets], device=self.device)
         ones = torch.ones_like(token_logp)
         return token_logp, sampler, ones
@@ -213,6 +217,29 @@ class LocalTrainer:
         path.mkdir(parents=True, exist_ok=True)
         self.model.save_pretrained(path)
         return path
+
+
+LOGP_CHUNK = 512
+"""Positions per chunk of chunked_token_logprobs: 512 x ~248k vocabulary x fp32 is ~0.5 GB."""
+
+
+def chunked_token_logprobs(hidden: Any, head: Any, target_ids: Any, chunk: int = LOGP_CHUNK) -> Any:
+    """``log_softmax(head(hidden).float())`` gathered at ``target_ids``, one chunk of positions at a time.
+
+    Same values and gradients as the full computation, but the full-vocabulary logits (and their
+    fp32 copy and log-softmax) exist for only ``chunk`` positions at once: each chunk is
+    checkpointed, so backward recomputes its logits instead of keeping them.
+    """
+    import torch
+    from torch.utils.checkpoint import checkpoint
+
+    def piece(h: Any, t: Any) -> Any:
+        logits = head(h).float()
+        return logits.gather(-1, t[:, None])[:, 0] - torch.logsumexp(logits, dim=-1)
+
+    out = [checkpoint(piece, hidden[i : i + chunk], target_ids[i : i + chunk], use_reentrant=False)
+           for i in range(0, hidden.shape[0], chunk)]
+    return torch.cat(out) if out else hidden.new_zeros(0, dtype=torch.float32)
 
 
 def _optimizer_to(optimizer: Any, device: str) -> None:

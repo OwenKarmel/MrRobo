@@ -31,8 +31,9 @@ agent:
                               # token log is the whole episode (a horizon would truncate the log)
   camera_px: 256
 workers:
-  per_gpu: {1: 6}             # Modal L40S:2 (the only feasible layout measured; 1xL40S and 2xL4 OOM in
-                              # training): GPU 0 = vLLM + learner, 6 sims on GPU 1 (peaked 45.2 of 46 GB)
+  per_gpu: {1: 5}             # Modal L40S:2 (the only feasible layout measured; 1xL40S and 2xL4 OOM in
+                              # training): GPU 0 = vLLM + learner, sims on GPU 1. 6 sims peaked at 45.1 of
+                              # 46 GB and one hit CUDA OOM loading a scene (its jobs failed), so 5.
   learner_gpu: 0
   episode_timeout_s: 3600
 reward:

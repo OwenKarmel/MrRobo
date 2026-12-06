@@ -122,7 +122,8 @@ class RLRun:
         self.run_dir = cfg.run_dir
         self.run_dir.mkdir(parents=True, exist_ok=True)
         (self.run_dir / "config.yaml").write_text(dump_config(cfg))
-        self.rng = random.Random(cfg.seed)
+        # A resumed run (train.start_step) gets its own sampling stream, not a replay of the first steps'.
+        self.rng = random.Random(cfg.seed if cfg.train.start_step == 0 else f"{cfg.seed}/{cfg.train.start_step}")
         self.train_tasks = discover_tasks(Path(cfg.tasks_dir), "train")
         assert self.train_tasks, f"no train tasks under {cfg.tasks_dir}"
         by_level: dict[int, list[str]] = {}
@@ -133,7 +134,7 @@ class RLRun:
         )
         self.metrics = open(self.run_dir / "metrics.jsonl", "a")
         self.schedule = load_schedule(cfg.train.schedule) if cfg.train.schedule else None
-        self._spares_used = 0
+        self._spares_used = cfg.train.start_spares_used
 
     # ------------------------------------------------------------------ setup
 
@@ -345,9 +346,10 @@ class RLRun:
         self._log({"dev_step": step, **self.summarize(records), "per_task": self.per_task(records)})
 
     async def run(self) -> None:
+        assert 0 <= self.cfg.train.start_step < self.cfg.train.steps, "train.start_step must be below train.steps"
         await self.start()
         try:
-            for step in range(self.cfg.train.steps):
+            for step in range(self.cfg.train.start_step, self.cfg.train.steps):
                 self._pool.check()
                 if self.cfg.eval.dev_every_steps and step % self.cfg.eval.dev_every_steps == 0:
                     await self.dev_eval(step)

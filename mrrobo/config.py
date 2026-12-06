@@ -91,6 +91,14 @@ class TrainConfig:
     """With a schedule: if fewer groups than this are kept, run spare rows once to top up."""
     stop_after_hours: float | None = None
     """Stop after the step during which this much wall-clock time has passed (adapter saved)."""
+    start_step: int = 0
+    """Resume a stopped run: the first step index to run (steps ``start_step .. steps - 1``). Point
+    ``model.init_adapter`` at the stopped run's ``adapters/step<start_step:03d>`` and give the new run
+    its own ``name``. Schedule rows, episode tags and adapter names follow the step index, so the
+    continued steps get the seeds and names the stopped run would have used. Optimizer state is not
+    saved, so AdamW starts fresh."""
+    start_spares_used: int = 0
+    """Resume with a schedule: spare rows the stopped run already used (its last ``spares_used``)."""
 
 
 @dataclass(frozen=True)

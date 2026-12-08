@@ -43,10 +43,12 @@ train:
   group_size: 8
   loss: cispo
   cispo_max_ratio: 2.0
-  keep: reward_spread
-  schedule: runs/droid-corrections/schedule.json
+  keep: reward_spread         # a group trains if its tries differ in reward
+  schedule: runs/droid-corrections/grpo-closer/schedule.json   # equal weight for every task
   min_kept_groups: 4
   stop_after_hours: null
+  start_step: 0
+  start_spares_used: 0
 eval:
   dev_every_steps: 0          # per-task success is measured by `droid rates` before and after
 demos:

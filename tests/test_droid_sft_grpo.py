@@ -168,7 +168,7 @@ def test_teacher_demonstration_through_proxy(tmp_path):
     assert json.loads((path / "episode.json").read_text())["turns"][0]["well_formed"]
 
 
-def test_resume_runs_the_remaining_steps_with_their_schedule_rows_and_unused_spares():
+def test_resume_runs_the_remaining_steps_with_their_schedule_rows_and_unused_spares(tmp_path):
     import asyncio
     import dataclasses
     import time
@@ -179,7 +179,7 @@ def test_resume_runs_the_remaining_steps_with_their_schedule_rows_and_unused_spa
     cfg = RunConfig(name="r", train=dataclasses.replace(TrainConfig(), steps=20, start_step=12, start_spares_used=11),
                     eval=dataclasses.replace(EvalConfig(), dev_every_steps=0))
     run = object.__new__(RLRun)  # no proxy, workers or model: only the step loop and the schedule
-    run.cfg, run.started = cfg, time.monotonic()
+    run.cfg, run.started, run.run_dir = cfg, time.monotonic(), tmp_path
     run._pool = types.SimpleNamespace(check=lambda: None)
     run.train_tasks = {"/t/task_a": None}
     run.schedule = [{"step": s, "task": "task_a", "seed": 1000 * s + i} for s in range(1, 21) for i in range(2)]
@@ -199,6 +199,12 @@ def test_resume_runs_the_remaining_steps_with_their_schedule_rows_and_unused_spa
     # step index 12 samples the schedule's step-13 rows and would save adapters/step013
     assert run._planned_groups(12) == [("/t/task_a", 13000), ("/t/task_a", 13001)]
     assert run._spare_groups(2) == [("/t/task_a", 99011), ("/t/task_a", 99012)]
+
+    (tmp_path / "STOP").touch()  # ends the run after the current step
+    ran.clear()
+    run._log = lambda row: None
+    asyncio.run(run.run())
+    assert ran == [12]
 
     run.cfg = dataclasses.replace(cfg, train=dataclasses.replace(cfg.train, start_step=20))
     with pytest.raises(AssertionError):

@@ -372,9 +372,15 @@ class RLRun:
         if batch:
             if self.trainer is None:
                 self.trainer = make_trainer(cfg)
+                # Resuming in the same run dir: the AdamW state saved with the starting adapter.
+                state = self.run_dir / "optimizer" / f"{Path(cfg.model.init_adapter or '').name}.pt"
+                if cfg.train.start_step and state.exists():
+                    self.trainer.load_optimizer(state)
+                    logger.info("optimizer state from %s", state)
             stats = self.trainer.train_step(batch, cfg.train.importance_ratio_clip, cfg.train.loss, cfg.train.cispo_max_ratio)
             adapter_dir = self.trainer.save_adapter(self.run_dir / "adapters" / f"step{step + 1:03d}")
             self.trainer.offload()
+            self.trainer.save_optimizer(self.run_dir / "optimizer" / f"step{step + 1:03d}.pt")
             await self.proxy.wake((f"step{step + 1:03d}", str(adapter_dir)))
         else:
             await self.proxy.wake()
@@ -410,6 +416,9 @@ class RLRun:
                     await self.dev_eval(step)
                 await self.train_step(step)
                 hours = (time.monotonic() - self.started) / 3600
+                if (self.run_dir / "STOP").exists():  # touch it to end the run after the current step
+                    self._log({"stopped_after_step": step, "hours": hours, "reason": "STOP file"})
+                    break
                 if self.cfg.train.stop_after_hours is not None and hours >= self.cfg.train.stop_after_hours:
                     self._log({"stopped_after_step": step, "hours": hours, "reason": "train.stop_after_hours"})
                     break

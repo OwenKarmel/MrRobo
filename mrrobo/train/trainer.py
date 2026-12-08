@@ -218,6 +218,20 @@ class LocalTrainer:
         self.model.save_pretrained(path)
         return path
 
+    def save_optimizer(self, path: Path) -> None:
+        """Write the AdamW state to ``path`` and drop older steps' files beside it."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        self.torch.save(self.optimizer.state_dict(), tmp)
+        tmp.replace(path)
+        for old in path.parent.glob("*.pt"):
+            if old != path:
+                old.unlink()
+
+    def load_optimizer(self, path: Path) -> None:
+        self.optimizer.load_state_dict(self.torch.load(path, map_location="cpu", weights_only=True))
+        _optimizer_to(self.optimizer, self.device if self.on_device else "cpu")
+
 
 LOGP_CHUNK = 512
 """Positions per chunk of chunked_token_logprobs: 512 x ~248k vocabulary x fp32 is ~0.5 GB."""

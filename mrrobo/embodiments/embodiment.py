@@ -404,17 +404,20 @@ class ArenaEmbodiment:
         return geo.world_to_root(center, None, root_pos, root_quat)[0]
 
     def _world_state(self) -> WorldState:
-        tcp, _ = self._tcp_pose_r()
-        objects, speeds, dests, boxes = {}, {}, {}, {}
+        tcp, tcp_quat = self._tcp_pose_r()
+        objects, speeds, dests, boxes, points, poses = {}, {}, {}, {}, {}, {}
         for goal in self.spec.goals:
-            pos, _, speed = self._entity_pose_r(goal.object)
+            pos, quat, speed = self._entity_pose_r(goal.object)
             box = self._box_r(goal.object)
             objects[goal.object], speeds[goal.object] = (pos if box is None else box.center()), speed
+            poses[goal.object] = (pos, quat)
             if box is not None:
                 boxes[goal.object] = box
+                local = self._surface_points_local(goal.object)
+                points[goal.object] = pos + local @ geo.quat_to_matrix(quat).T
             if goal.destination is not None:
                 dests[goal.destination] = self._destination_pos_r(goal)
-        return WorldState(
+        state = WorldState(
             tcp=tcp,
             gripper_closed=self._gripper_closed,
             finger_opening=self._finger_opening(),
@@ -422,7 +425,49 @@ class ArenaEmbodiment:
             object_speeds=speeds,
             destinations=dests,
             object_boxes=boxes,
+            tcp_quat=tcp_quat,
+            object_points=points,
         )
+        self._log_state(state, poses)
+        return state
+
+    # A per-step log of the subtask tracker's inputs, so the grader can be re-run offline
+    # (``MRROBO_STATE_LOG=<dir>``): a header per episode with each goal object's local surface
+    # points, then one line per state with the hand, fingers, object poses and the latched flags.
+    def _start_state_log(self, seed: int) -> None:
+        if getattr(self, "_state_log", None) is not None:
+            self._state_log.close()
+        self._state_log = None
+        root = os.environ.get("MRROBO_STATE_LOG")
+        if not root:
+            return
+        import json
+        import time
+
+        Path(root).mkdir(parents=True, exist_ok=True)
+        path = Path(root) / f"{self.spec.task_name}-s{seed}-{time.strftime('%Y%m%d_%H%M%S')}-{os.getpid()}.jsonl"
+        self._state_log = path.open("w", buffering=1)  # line-buffered: a killed worker loses nothing
+        local = {g.object: self._surface_points_local(g.object) for g in self.spec.goals}
+        self._state_log.write(json.dumps({"kind": "header", "task": self.spec.task_name, "seed": seed,
+                                          "goals": [[g.object, g.destination] for g in self.spec.goals],
+                                          "lift_height": float(self.spec.lift_height), "dest_radius": float(self.spec.dest_radius),
+                                          "local_points": {k: None if v is None else np.round(v, 5).tolist()
+                                                           for k, v in local.items()}}) + "\n")
+
+    def _log_state(self, state: WorldState, poses: Mapping[str, tuple[np.ndarray, np.ndarray]]) -> None:
+        log = getattr(self, "_state_log", None)
+        if log is None:
+            return
+        import json
+
+        r = lambda a: np.round(np.asarray(a, dtype=np.float64), 5).tolist()  # noqa: E731
+        log.write(json.dumps({
+            "t": self._env_step, "tcp": r(state.tcp), "tcp_quat": r(state.tcp_quat),
+            "closed": bool(state.gripper_closed), "opening": round(float(state.finger_opening), 5),
+            "objects": {k: [r(p), r(q)] for k, (p, q) in poses.items()},
+            "speeds": {k: round(float(v), 4) for k, v in state.object_speeds.items()},
+            "dests": {k: r(v) for k, v in state.destinations.items()},
+            "flags": {k: bool(v) for k, v in self._tracker.flags.items()}}) + "\n")
 
     def _eef_state(self) -> np.ndarray:
         pos, quat = self._tcp_pose_r()
@@ -639,6 +684,7 @@ class ArenaEmbodiment:
         self._randomize(seed)
         self._settle(env)
         self._env_step = 0
+        self._start_state_log(seed)
         state = self._world_state()
         self._tracker.start(state)
         bottoms = [self._surface_points_r(g.object) for g in self.spec.goals]

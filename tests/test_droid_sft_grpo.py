@@ -43,8 +43,8 @@ def test_success_tiebreak_reward():
     from mrrobo.reward import EpisodeOutcome, episode_reward
 
     base = dict(scene_id="s", seed=0, llm_calls=5, malformed_calls=1, status="scored")
-    lifted = EpisodeOutcome(success=False, grasp=True, lift=True, transport=False, **base)
-    solved = EpisodeOutcome(success=True, grasp=True, lift=True, transport=True, **base)
+    lifted = EpisodeOutcome(success=False, nearby=True, grasp=True, lift=True, transport=False, **base)
+    solved = EpisodeOutcome(success=True, nearby=True, grasp=True, lift=True, transport=True, **base)
     assert episode_reward(solved, "success_tiebreak", 0.05, 0.1) == pytest.approx(0.95)
     assert episode_reward(lifted, "success_tiebreak", 0.05, 0.1) == pytest.approx(0.1 * lifted.partial_score - 0.05)
 
@@ -276,3 +276,5 @@ def test_prestarted_spares_top_up_like_the_sequential_rule(tmp_path, monkeypatch
     assert sorted({k.split("/")[1].split("-e")[0] for k in finished}) == ["step000-g0", "step000-g1", "step000t-g0"]
     assert len(trained[0]) == 4  # planned g0 and spare g0 kept
     assert run._peek_spare_groups(1) == [("/t/task_a", 101)]
+
+

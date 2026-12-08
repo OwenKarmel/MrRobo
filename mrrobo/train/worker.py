@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import tempfile
 import time
 import traceback
@@ -76,7 +77,8 @@ def run_episode(embodiment: Any, job: dict[str, Any], proxy: str, log_root: Path
         embodiment,
         log_dir=str(log_dir),
         seed=int(job["seed"]),
-        store_frames=False,
+        # MRROBO_STORE_FRAMES=1 keeps camera frames (about 120 MB an episode), e.g. for videos.
+        store_frames=os.environ.get("MRROBO_STORE_FRAMES") == "1",
         store_actions=False,
         store_records=False,
     )

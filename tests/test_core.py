@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import random
 from pathlib import Path
@@ -37,10 +38,12 @@ def _outcome(**kw):
 
 def test_reward_partial_credit_and_cap():
     assert episode_reward(_outcome(success=True)) == 1.0
-    assert episode_reward(_outcome(grasp=True)) == pytest.approx(0.1)
-    assert episode_reward(_outcome(grasp=True, lift=True)) == pytest.approx(0.2)
-    assert episode_reward(_outcome(grasp=True, lift=True, transport=True)) == pytest.approx(0.4)
-    assert episode_reward(_outcome(grasp=True, lift=True, transport=True), mode="binary") == 0.0
+    assert episode_reward(_outcome(nearby=True)) == pytest.approx(0.1)  # the old loose "grasp", same credit
+    assert episode_reward(_outcome(nearby=True, grasp=True)) == pytest.approx(0.15)  # strict grasp: above nearby
+    assert episode_reward(_outcome(nearby=True, lift=True)) == pytest.approx(0.2)  # ... and below lift
+    assert episode_reward(_outcome(nearby=True, grasp=True, lift=True)) == pytest.approx(0.25)
+    assert episode_reward(_outcome(nearby=True, grasp=True, lift=True, transport=True)) == pytest.approx(0.4)
+    assert episode_reward(_outcome(nearby=True, lift=True, transport=True), mode="binary") == 0.0
     assert episode_reward(_outcome(success=True, malformed_calls=2)) == pytest.approx(0.9)
 
 
@@ -55,6 +58,8 @@ def test_outcomes_from_log_dict_handles_policy_and_infra_errors():
          "error": "EmbodimentFault: sim crashed", "trial_metadata": [{}]},
     ]}
     scored, policy_err, infra = outcomes_from_eval_log(log)
+    # A log from before the strict grasp test: its lb_grasp was the loose check, now "nearby".
+    assert scored.nearby and not scored.grasp and scored.lift
     assert scored.malformed_calls == 2 and scored.partial_score == pytest.approx(0.2)
     assert episode_reward(scored) == pytest.approx(0.2 - 0.1)
     assert policy_err.status == "policy_error" and episode_reward(policy_err) == pytest.approx(-0.15)
@@ -366,3 +371,131 @@ def test_chunked_token_logprobs_match_full(dtype):
     with torch.no_grad():
         assert torch.allclose(chunked_token_logprobs(hidden, head, targets, chunk=4), full(hidden), atol=1e-5)
     assert chunked_token_logprobs(hidden[:0], head, targets[:0]).shape == (0,)
+
+
+def test_outcomes_from_log_with_nearby_and_strict_grasp():
+    log = {"samples": [{"scene_id": "a-s1", "status": "success", "scene_metadata": {"seed": 1},
+                        "epochs": [{"lb_success": 0.0, "lb_nearby": 1.0, "lb_grasp": 0.0, "lb_lift": 0.0,
+                                    "lb_transport": 0.0, "lb_model_chunks": 6.0}],
+                        "trial_metadata": [{"llm_usage": {"llm_calls": 6}}]}]}
+    [o] = outcomes_from_eval_log(log)
+    assert o.nearby and not o.grasp and o.partial_score == pytest.approx(0.1)
+
+
+def test_outcome_from_legacy_json():
+    legacy = {"scene_id": "a", "seed": 0, "success": False, "grasp": True, "lift": False, "transport": False,
+              "llm_calls": 15, "malformed_calls": 0, "status": "scored", "error": None, "partial_score": 0.1}
+    o = EpisodeOutcome.from_json(legacy)
+    assert o.nearby and not o.grasp
+    assert EpisodeOutcome.from_json(o.to_json()) == o
+
+
+# ------------------------------------------------------------------ nearby vs strict grasp
+
+TOP_DOWN = np.array([1.0, 0.0, 0.0, 0.0])  # XYZW: half turn about x, the hand's z axis points down; fingers close along -y
+
+
+def _state(points, tcp, opening, closed=True, quat=TOP_DOWN):
+    from mrrobo.embodiments.geometry import Box
+    from mrrobo.embodiments.predicates import WorldState
+
+    lo, hi = points.min(axis=0), points.max(axis=0)
+    box = Box(np.zeros(3), np.array([0.0, 0.0, 0.0, 1.0]), lo, hi)
+    return WorldState(tcp=np.asarray(tcp, float), gripper_closed=closed, finger_opening=opening,
+                      objects={"obj": box.center()}, object_speeds={"obj": 0.0}, destinations={},
+                      object_boxes={"obj": box}, tcp_quat=quat, object_points={"obj": points})
+
+
+def test_strict_grasp_needs_the_object_between_the_pads():
+    from mrrobo.embodiments.predicates import is_grasped, is_nearby
+
+    # A 14 x 4 x 3.5 cm bar along x; the fingers close across it (world y) at its middle.
+    bar = _box_points([0.48, 0.08, 0.0], [0.62, 0.12, 0.035], n=3000, seed=1)
+    held = _state(bar, [0.55, 0.10, 0.02], opening=0.04)
+    assert is_nearby(held, "obj") and is_grasped(held, "obj")
+    # Closed on nothing: fingers shut (no opening left).
+    assert not is_nearby(_state(bar, [0.55, 0.10, 0.02], opening=0.001), "obj")
+    # Open gripper: never a grasp.
+    assert not is_grasped(_state(bar, [0.55, 0.10, 0.02], opening=0.04, closed=False), "obj")
+    # Without the hand pose or surface points the strict test cannot pass.
+    assert not is_grasped(_state(bar, [0.55, 0.10, 0.02], opening=0.04, quat=None), "obj")
+
+
+def test_nearby_but_not_grasped_in_a_curved_objects_empty_box_space():
+    from mrrobo.embodiments.predicates import is_grasped, is_nearby
+
+    # An L (banana-like): its bounding box covers an empty corner. The fingers stopped on something
+    # else (opening 2 cm) at that corner: inside the box, so "nearby", but nothing between the pads.
+    ell = np.r_[_box_points([0.48, 0.08, 0.0], [0.62, 0.11, 0.03], n=1500, seed=2),
+                _box_points([0.59, 0.11, 0.0], [0.62, 0.20, 0.03], n=1500, seed=3)]
+    corner = _state(ell, [0.52, 0.17, 0.015], opening=0.02)
+    assert is_nearby(corner, "obj") and not is_grasped(corner, "obj")
+    # Fingers stopped beside the bar, one pad on its edge: nearby (within the margin) but not held.
+    bar = _box_points([0.48, 0.08, 0.0], [0.62, 0.12, 0.035], n=3000, seed=1)
+    beside = _state(bar, [0.55, 0.128, 0.02], opening=0.012)
+    assert is_nearby(beside, "obj") and not is_grasped(beside, "obj")
+
+
+def test_tracker_latches_nearby_and_grasp_separately():
+    from mrrobo.embodiments.predicates import GRASP_HOLD_STEPS, SubtaskTracker
+    from mrrobo.embodiments.scene_spec import Goal, SceneSpec
+
+    spec = SceneSpec(task_name="toy", instruction="", arena_env="toy", arena_args=(), goals=(Goal("obj", None),))
+    bar = _box_points([0.48, 0.08, 0.0], [0.62, 0.12, 0.035], n=3000, seed=1)
+    ell = np.r_[_box_points([0.48, 0.08, 0.0], [0.62, 0.11, 0.03], n=1500, seed=2),
+                _box_points([0.59, 0.11, 0.0], [0.62, 0.20, 0.03], n=1500, seed=3)]
+    loose = SubtaskTracker(spec)
+    loose.start(_state(ell, [0.52, 0.17, 0.3], opening=0.085, closed=False))
+    # The first closed step follows a fully open one, so the fingers are not yet still.
+    for _ in range(GRASP_HOLD_STEPS + 1):
+        flags = loose.update(_state(ell, [0.52, 0.17, 0.015], opening=0.02))
+    assert flags["nearby"] and not flags["grasp"]
+    held = SubtaskTracker(spec)
+    held.start(_state(bar, [0.55, 0.10, 0.3], opening=0.085, closed=False))
+    for i in range(GRASP_HOLD_STEPS + 1):
+        flags = held.update(_state(bar, [0.55, 0.10, 0.02], opening=0.04))
+        assert flags["grasp"] == (i == GRASP_HOLD_STEPS)
+    assert flags["nearby"] and flags["grasp"]
+
+
+def test_relabel_reruns_the_grader_on_a_state_log(tmp_path):
+    from mrrobo.eval.relabel import relabel
+
+    bar = _box_points([-0.07, -0.02, -0.0175], [0.07, 0.02, 0.0175], n=3000, seed=1)  # local, centred
+    ell = np.r_[_box_points([-0.07, -0.06, -0.015], [0.07, -0.03, 0.015], n=1500, seed=2),
+                _box_points([0.04, -0.03, -0.015], [0.07, 0.06, 0.015], n=1500, seed=3)]
+
+    def log(points, tcp_xy, opening):
+        header = {"kind": "header", "task": "toy", "seed": 0, "goals": [["obj", None]], "lift_height": 0.06,
+                  "dest_radius": 0.07, "local_points": {"obj": points.tolist()}}
+        pose = [[0.55, 0.10, 0.0175], [0.0, 0.0, 0.0, 1.0]]
+        rows = [{"t": 0, "tcp": [0.55, 0.10, 0.3], "tcp_quat": TOP_DOWN.tolist(), "closed": False,
+                 "opening": 0.085, "objects": {"obj": pose}, "flags": {}}]
+        rows += [{"t": t, "tcp": [*tcp_xy, 0.02], "tcp_quat": TOP_DOWN.tolist(), "closed": True,
+                  "opening": opening, "objects": {"obj": pose}, "flags": {}} for t in range(1, 15)]
+        path = tmp_path / f"log{len(list(tmp_path.iterdir()))}.jsonl"
+        path.write_text("".join(json.dumps(r) + "\n" for r in [header, *rows]))
+        return relabel(path)
+
+    held = log(bar, [0.55, 0.10], 0.04)
+    assert held["relabeled"]["nearby"] and held["relabeled"]["grasp"]
+    corner = log(ell, [0.51, 0.13], 0.02)
+    assert corner["relabeled"]["nearby"] and not corner["relabeled"]["grasp"]
+    assert corner["closest_strict"]["between"] == 0
+
+
+def test_thin_feature_pinch_counts_once_carried():
+    from mrrobo.embodiments.predicates import GRASP_HOLD_STEPS, SubtaskTracker
+    from mrrobo.embodiments.scene_spec import Goal, SceneSpec
+
+    # A bowl held by its rim: the pads pinch to 2 mm (an "empty" close), then the bowl rises with the hand.
+    spec = SceneSpec(task_name="toy", instruction="", arena_env="toy", arena_args=(), goals=(Goal("obj", None),))
+    bowl = _box_points([0.45, 0.0, 0.0], [0.61, 0.16, 0.06], n=3000, seed=4)
+    tracker = SubtaskTracker(spec)
+    tracker.start(_state(bowl, [0.46, 0.08, 0.3], opening=0.085, closed=False))
+    for _ in range(GRASP_HOLD_STEPS + 1):  # pinched, still on the table: nothing yet
+        flags = tracker.update(_state(bowl, [0.46, 0.08, 0.05], opening=0.002))
+    assert not any(flags.values())
+    for dz in np.linspace(0.0, 0.10, 30):
+        flags = tracker.update(_state(bowl + [0, 0, dz], [0.46, 0.08, 0.05 + dz], opening=0.002))
+    assert flags["grasp"] and flags["lift"] and not flags["nearby"]

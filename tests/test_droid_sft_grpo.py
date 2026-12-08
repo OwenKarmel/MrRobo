@@ -255,7 +255,7 @@ def test_prestarted_spares_top_up_like_the_sequential_rule(tmp_path, monkeypatch
     trained = []
     monkeypatch.setattr(trainer_mod, "make_trainer", lambda c: types.SimpleNamespace(
         train_step=lambda batch, *a: trained.append(batch) or {},
-        save_adapter=lambda p: p, offload=lambda: None))
+        save_adapter=lambda p: p, save_optimizer=lambda p: None, offload=lambda: None))
     run.trainer = None
 
     async def worker():

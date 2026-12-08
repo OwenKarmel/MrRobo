@@ -12,7 +12,10 @@ Isaac imports are lazy, as in inspect-robots-isaacsim: constructing the embodime
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import itertools
+import json
 import logging
 import os
 import sys
@@ -60,6 +63,29 @@ def arena_root() -> Path:
     import isaaclab_arena
 
     return Path(isaaclab_arena.__file__).resolve().parent.parent
+
+
+LAYOUT_BLOCK = 25
+"""Consecutive seeds whose object layouts are solved together."""
+
+
+def layout_key(parts: Any) -> str:
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:12]
+
+
+def cached_layouts(name: str, solve: Any) -> list[dict[str, Any]]:
+    """The layouts saved as ``name``, or ``solve()``'s, saved. One process solves; others wait for it."""
+    root = Path(os.environ.get("MRROBO_LAYOUT_CACHE") or
+                Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mrrobo/layouts")
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / f"{name}.json"
+    with (root / f"{name}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not path.exists():
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(solve()))
+            tmp.rename(path)
+    return json.loads(path.read_text())
 
 
 def arena_argv(spec: SceneSpec) -> list[str]:
@@ -703,16 +729,35 @@ class ArenaEmbodiment:
 
     def _seed_layout(self, env: Any, seed: int) -> None:
         """Make the next reset's object layout a function of ``seed``. Arena otherwise hands out the next
-        layout of an unseeded pool, so episodes with the same seed see unrelated layouts."""
+        layout of an unseeded pool, so episodes with the same seed see unrelated layouts.
+
+        Seeds are solved ``LAYOUT_BLOCK`` at a time (a solve costs 7-30 s for one layout or for 25) and
+        kept on disk, so every process reads the same numbers."""
+        from isaaclab_arena.relations.placement_result import PlacementResult
         from isaaclab_arena.relations.pooled_object_placer import EnvLayoutPool
         from isaaclab_arena.relations.runtime.placement_events import get_placement_pool
 
         pool = get_placement_pool(env)
         if pool is None:
             return
-        pool._base_placement_seed, pool._num_seeded_solves = int(seed), 0
-        pool._env_pools[0] = EnvLayoutPool([])
-        pool._solve_and_store(1)
+        block, index = divmod(int(seed), LAYOUT_BLOCK)
+        assets = {a.name: a for a in pool.objects}
+
+        def solve() -> list[dict[str, Any]]:
+            pool._base_placement_seed, pool._num_seeded_solves = block, 0
+            pool._env_pools[0] = EnvLayoutPool([])
+            pool._solve_and_store(LAYOUT_BLOCK)
+            return [{"positions": {a.name: [float(v) for v in xyz] for a, xyz in r.positions.items()},
+                     "orientations": {a.name: float(yaw) for a, yaw in r.orientations.items()},
+                     "valid": bool(r.success)} for r in pool._env_pools[0].layouts]
+
+        key = [self.spec.arena_env, list(self.spec.arena_args), self.spec.embodiment, sorted(assets), LAYOUT_BLOCK]
+        row = cached_layouts(f"{self.spec.task_name}-{layout_key(key)}-{block}", solve)[index]
+        self._layout_template = getattr(self, "_layout_template", None) or pool._env_pools[0].layouts[0].validation_results
+        pool._env_pools[0] = EnvLayoutPool([PlacementResult(
+            validation_results=self._layout_template, final_loss=0.0, attempts=1,
+            positions={assets[n]: tuple(xyz) for n, xyz in row["positions"].items()},
+            orientations={assets[n]: yaw for n, yaw in row["orientations"].items()})])
 
     def _randomize(self, seed: int) -> None:
         """Seeded jitter of the goal objects' and distractors' planar pose."""

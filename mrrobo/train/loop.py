@@ -276,6 +276,8 @@ class RLRun:
             "episodes": len(records),
             "success": sum(r["outcome"].success for r in records) / n,
             "partial": sum(r["outcome"].partial_score for r in records) / n,
+            "reach": sum(r["outcome"].reach for r in records) / n,
+            "carry": sum(r["outcome"].carry for r in records) / n,
             "reward": sum(r["reward"] for r in records) / n,
             "malformed_rate": malformed / max(calls, 1),
         }

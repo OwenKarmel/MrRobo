@@ -27,6 +27,7 @@ from mrrobo.embodiments import geometry as geo
 from mrrobo.embodiments.grasp import footprint, sample_mesh_surface
 from mrrobo.embodiments.pick_place import Receptacle
 from mrrobo.embodiments.predicates import SubtaskTracker, WorldState
+from mrrobo.embodiments.progress import ProgressTracker
 from mrrobo.embodiments.scene_spec import ACTION_LABELS, SceneSpec
 
 logger = logging.getLogger(__name__)
@@ -202,6 +203,7 @@ class ArenaEmbodiment:
         self._torch: Any | None = None
         self._amap: Any | None = None
         self._tracker = SubtaskTracker(self.spec)
+        self._progress = ProgressTracker(self.spec)
         self._step_id = 0
         self._env_step = 0
         self._start_quat_r: np.ndarray | None = None
@@ -271,6 +273,7 @@ class ArenaEmbodiment:
         """Switch to another task; the Arena env is rebuilt only if its definition changed."""
         self.spec = spec
         self._tracker = SubtaskTracker(spec)
+        self._progress = ProgressTracker(spec)
 
     def _ensure_env(self) -> Any:
         key = (self.spec.arena_env, self.spec.arena_args, self.spec.embodiment)
@@ -698,6 +701,19 @@ class ArenaEmbodiment:
         state[4] = 1.0 if self._gripper_closed else 0.0
         return state
 
+    def _seed_layout(self, env: Any, seed: int) -> None:
+        """Make the next reset's object layout a function of ``seed``. Arena otherwise hands out the next
+        layout of an unseeded pool, so episodes with the same seed see unrelated layouts."""
+        from isaaclab_arena.relations.pooled_object_placer import EnvLayoutPool
+        from isaaclab_arena.relations.runtime.placement_events import get_placement_pool
+
+        pool = get_placement_pool(env)
+        if pool is None:
+            return
+        pool._base_placement_seed, pool._num_seeded_solves = int(seed), 0
+        pool._env_pools[0] = EnvLayoutPool([])
+        pool._solve_and_store(1)
+
     def _randomize(self, seed: int) -> None:
         """Seeded jitter of the goal objects' and distractors' planar pose."""
         if self.spec.object_xy_jitter == 0 and self.spec.object_yaw_jitter == 0:
@@ -721,6 +737,7 @@ class ArenaEmbodiment:
     def reset(self, scene: Any, *, seed: int | None = None) -> Any:
         env = self._ensure_env()
         seed = 0 if seed is None else int(seed)
+        self._seed_layout(env, seed)
         env.reset(seed=seed)
         self._gripper_closed = False
         _, self._start_quat_r = self._tcp_pose_r()
@@ -747,6 +764,8 @@ class ArenaEmbodiment:
             start = self.prelude(self._observation(scene.instruction))
             if start is not None:
                 self._drive_to(env, start)
+        self._progress.any_order = not self._goal_completion()[1]
+        self._progress.start(self._world_state())
         return self._observation(scene.instruction)
 
     def _settle(self, env: Any) -> None:
@@ -773,7 +792,9 @@ class ArenaEmbodiment:
         )
         _, _, terminated, truncated, _ = env.step(self._native_action(target))
         self._env_step += 1
-        flags = self._tracker.update(self._world_state())
+        world = self._world_state()
+        flags = self._tracker.update(world)
+        progress = self._progress.update(world, self._tracker)
         success = self._success(terminated)
         arena_failure = bool(geo.to_np(terminated).reshape(-1)[0]) and not success
         return StepResult(
@@ -781,7 +802,7 @@ class ArenaEmbodiment:
             terminated=success or arena_failure,
             termination_reason="success" if success else ("arena_failure" if arena_failure else None),
             truncated=bool(geo.to_np(truncated).reshape(-1)[0]),
-            info={"success": success, "subtasks": flags},
+            info={"success": success, "subtasks": flags, "progress": progress},
         )
 
     def _success(self, terminated: Any) -> bool:

@@ -10,7 +10,7 @@ from typing import Any, Literal
 import yaml
 
 PolicyBackend = Literal["local", "tinker"]
-RewardMode = Literal["partial", "binary", "success_tiebreak"]
+RewardMode = Literal["partial", "closer", "binary", "success_tiebreak"]
 LossKind = Literal["importance_sampling", "cispo"]
 KeepRule = Literal["reward_spread", "success_spread"]
 

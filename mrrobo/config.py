@@ -54,6 +54,10 @@ class AgentConfig:
     camera_px: int = 256
     budget_scale: float = 1.0
     """Scales every task's tool-call budget (at most 45 calls) and step budget."""
+    call_budget: int | None = None
+    """Tool calls every task gets, in place of its own (scaled) budget."""
+    min_env_steps: int | None = None
+    """Raise every task's step budget to at least this, so the calls are the limit that binds."""
     view: str | None = None
     """Scene camera per episode: ``random`` (training views), ``held_out`` (azimuths never trained on),
     ``mixed`` (a quarter nominal, the rest random), ``nominal``; None never touches the camera."""

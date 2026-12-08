@@ -174,6 +174,10 @@ class RLRun:
         params = {"temperature": s.temperature, "image_horizon": a.image_horizon, "max_speed_frac": a.max_speed_frac}
         if a.budget_scale != 1.0:
             params["budget_scale"] = a.budget_scale
+        if a.call_budget is not None:
+            params["call_budget"] = a.call_budget
+        if a.min_env_steps is not None:
+            params["min_env_steps"] = a.min_env_steps
         if a.view is not None:
             params["view"] = a.view
         if self.teacher_only:

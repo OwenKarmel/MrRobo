@@ -20,13 +20,14 @@ sampling:
   max_model_len: 32768
   gpu_memory_utilization: 0.42
   max_num_seqs: 16
-  max_images: 96              # full image history: 2 cameras x (up to 45 calls + the first observation)
+  max_images: 104             # full image history: 2 cameras x (up to 50 calls + the first observation)
 agent:
   max_tool_calls: 15          # each task's own budget (15 per object, at most 45) applies
   image_horizon: null         # full history: every turn's prompt extends the last, so the proxy's
                               # token log is the whole episode (a horizon would truncate the log)
   camera_px: 256
-  budget_scale: 1.6           # room to look again: 24 calls for one object, 45 for two or three
+  call_budget: 50             # tool calls for every task
+  min_env_steps: 2000         # about 40 simulator steps a call
   view: nominal                 # scene camera: 1/4 nominal, else a random pose
 workers:
   per_gpu: {0: 1, 1: 2}       # with vLLM and the learner on GPU 0; demos used --workers 1:2

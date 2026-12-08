@@ -79,6 +79,10 @@ def run_episode(embodiment: Any, job: dict[str, Any], proxy: str, log_root: Path
     if scale != 1.0:
         spec = dataclasses.replace(spec, max_tool_calls=min(45, round(spec.max_tool_calls * scale)),
                                    max_env_steps=round(spec.max_env_steps * scale))
+    if params.get("call_budget"):
+        spec = dataclasses.replace(spec, max_tool_calls=int(params["call_budget"]))
+    if params.get("min_env_steps"):
+        spec = dataclasses.replace(spec, max_env_steps=max(spec.max_env_steps, int(params["min_env_steps"])))
     embodiment.set_scene(spec)
     embodiment.view = episode_view(params.get("view"), spec.task_name, int(job["seed"]))
     # The teacher reads the privileged planning snapshot (computed lazily, only when read).

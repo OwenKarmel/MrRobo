@@ -52,6 +52,11 @@ class AgentConfig:
     """None keeps the full image history, so every turn's prompt prefixes the next."""
     max_speed_frac: float = 0.3
     camera_px: int = 256
+    budget_scale: float = 1.0
+    """Scales every task's tool-call budget (at most 45 calls) and step budget."""
+    view: str | None = None
+    """Scene camera per episode: ``random`` (training views), ``held_out`` (azimuths never trained on),
+    ``mixed`` (a quarter nominal, the rest random), ``nominal``; None never touches the camera."""
 
 
 @dataclass(frozen=True)
@@ -146,11 +151,17 @@ class DemosConfig:
     """Pause after a deliberate miss, so the arm reaches it before the wrist image is read."""
     reserve_calls_per_goal: int = 10
     """A miss is injected only if this many calls stay free for every other unfinished goal."""
+    relative_notes: bool = False
+    """Look, move, look again: approach notes say where the target is from the gripper and how far to
+    move, every approach is followed by a settling pause, and misses stay out of the loss."""
+    look_only: bool = False
+    """One-call episodes from a random hand pose around the grasp: only the first move is recorded."""
 
     def teacher_options(self) -> dict[str, Any]:
         """The non-default teacher options, as job parameters."""
         defaults = DemosConfig()
-        keys = ("grounded_notes", "note_first", "approach_error", "correct_place", "settle_s", "reserve_calls_per_goal")
+        keys = ("grounded_notes", "note_first", "approach_error", "correct_place", "settle_s", "reserve_calls_per_goal",
+                "relative_notes", "look_only")
         out = {k: getattr(self, k) for k in keys if getattr(self, k) != getattr(defaults, k)}
         if "approach_error" in out:
             out["approach_error"] = list(out["approach_error"])
@@ -166,6 +177,8 @@ class SFTConfig:
     batch_episodes: int = 8
     holdout_frac: float = 0.1
     """Share of demonstration episodes held out for the validation loss."""
+    manifests: tuple[str, ...] = ()
+    """Demonstration manifests to train on; empty: the run's own ``demos/manifest.jsonl``."""
 
 
 @dataclass(frozen=True)

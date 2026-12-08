@@ -115,7 +115,8 @@ def demos(cfg: RunConfig, tasks: list[str] | None = None, seeds: int | None = No
         groups = [(p, cfg.demos.seed_start + i) for p in paths for i in range(n)]
         await run.start()
         try:
-            await _episodes(run, groups, "demo", out, {"kind": "demo"})
+            await _episodes(run, groups, "demo", out,
+                            {"kind": "look" if cfg.demos.look_only else "demo"})
         finally:
             run.stop()
 
@@ -130,14 +131,14 @@ def demos(cfg: RunConfig, tasks: list[str] | None = None, seeds: int | None = No
 
 def _usable(row: dict[str, Any]) -> bool:
     """A demonstration to train on: solved, every teacher call accepted, nothing malformed."""
-    return bool(row.get("success")) and row.get("teacher_clean") is True and not row.get("malformed_calls") and bool(row.get("path"))
+    return (bool(row.get("success")) or row.get("kind") == "look") and row.get("teacher_clean") is True and not row.get("malformed_calls") and bool(row.get("path"))
 
 
 def sft(cfg: RunConfig, max_episodes: int | None = None, epochs: int | None = None) -> Path:
     from mrrobo.train.trainer import make_trainer
 
-    manifest = cfg.run_dir / "demos" / "manifest.jsonl"
-    rows = [r for r in map(json.loads, manifest.read_text().splitlines()) if _usable(r)]
+    manifest = [Path(m) for m in cfg.sft.manifests] or [cfg.run_dir / "demos" / "manifest.jsonl"]
+    rows = [r for m in manifest for r in map(json.loads, m.read_text().splitlines()) if _usable(r)]
     rng = random.Random(cfg.seed)
     rng.shuffle(rows)
     if max_episodes:

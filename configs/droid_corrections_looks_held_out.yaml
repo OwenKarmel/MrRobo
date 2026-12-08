@@ -1,0 +1,68 @@
+# One-call "look and move" episodes: the hand starts 2-35 cm from the grasp, the scene camera is random,
+# and only the first move is recorded.
+#   mrrobo droid demos configs/droid_corrections_looks.yaml --workers 0:3,1:3
+name: droid-corrections/looks-held_out
+policy_backend: local
+tasks_dir: harbor/droid
+out_dir: runs
+seed: 0
+proxy_port: 8420
+model:
+  base_model: Qwen/Qwen3.5-4B
+  revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+  lora_rank: 32
+  lora_alpha: 32
+  init_adapter: runs/droid-corrections/sft/adapter   # written by `droid sft`; used by rates and grpo
+sampling:
+  temperature: 1.0
+  max_output_tokens: 256
+  enable_thinking: false
+  max_model_len: 32768
+  gpu_memory_utilization: 0.42
+  max_num_seqs: 16
+  max_images: 96              # full image history: 2 cameras x (up to 45 calls + the first observation)
+agent:
+  max_tool_calls: 15          # each task's own budget (15 per object, at most 45) applies
+  image_horizon: null         # full history: every turn's prompt extends the last, so the proxy's
+                              # token log is the whole episode (a horizon would truncate the log)
+  camera_px: 256
+  budget_scale: 1.6           # room to look again: 24 calls for one object, 45 for two or three
+  view: held_out                 # scene camera: 1/4 nominal, else a random pose
+workers:
+  per_gpu: {0: 1, 1: 2}       # with vLLM and the learner on GPU 0; demos used --workers 1:2
+  learner_gpu: 0
+  episode_timeout_s: 3600
+reward:
+  mode: success_tiebreak      # 1 on success, else 0.1 x partial credit
+  malformed_penalty: 0.05
+  tiebreak_weight: 0.1
+train:
+  learning_rate: 4.0e-5
+  steps: 20
+  groups_per_step: 8
+  group_size: 8
+  loss: cispo
+  cispo_max_ratio: 2.0
+  keep: success_spread        # a group trains only if its tries differ in success
+  schedule: runs/droid-corrections/schedule.json
+  min_kept_groups: 4
+  stop_after_hours: 24
+eval:
+  dev_every_steps: 0          # per-task success is measured by `droid rates` before and after
+demos:
+  seeds_per_task: 10
+  seed_start: 20000
+  note_first: true
+  relative_notes: true
+  look_only: true
+sft:
+  epochs: 2
+  learning_rate: 1.0e-4
+  batch_episodes: 8
+  holdout_frac: 0.1
+plan:
+  rate_seeds_per_task: 8
+  rate_seed_offset: 10000
+  weight_floor: 0.03
+  seed_start: 100
+  spare_frac: 0.25

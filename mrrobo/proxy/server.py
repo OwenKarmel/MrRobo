@@ -32,7 +32,8 @@ logger = logging.getLogger(__name__)
 
 TEACHER_FIELD = "mrrobo_teacher"
 """Request-body field a teacher agent (:mod:`mrrobo.train.teacher`) adds: the tool call to record
-instead of sampling, ``{"name": ..., "arguments": {...}}``."""
+instead of sampling, ``{"name": ..., "arguments": {...}}``; ``"train": False`` keeps the turn out of the
+loss (a deliberate miss: part of the history, not something to imitate)."""
 
 
 class Proxy:
@@ -111,6 +112,7 @@ class Proxy:
                 latency_s=time.monotonic() - t0,
             ),
             self.sampler.adapter_name,
+            trained=teacher is None or bool(teacher.get("train", True)),
         )
         return {
             "id": f"chatcmpl-{uuid.uuid4().hex}",

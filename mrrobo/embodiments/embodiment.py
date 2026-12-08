@@ -222,6 +222,51 @@ class ArenaEmbodiment:
 
         self._torch = torch
 
+    view: dict[str, Any] | None = None
+    """Scene-camera randomization of the next episodes: ``{"mode": "random" | "held_out" | "nominal",
+    "seed": [ints]}``; None leaves the camera alone."""
+    prelude: Any = None
+    """``prelude(observation) -> [x, y, z, yaw, gripper] | None``: where the hand starts the episode
+    (it is driven there, over everything on the table, before step 0)."""
+    _nominal_view: Any = None
+
+    def _apply_view(self) -> None:
+        from mrrobo.embodiments.cameras import random_view
+
+        if self.view is None:
+            return
+        torch = self._torch
+        name = next(c.sensor for c in self.spec.cameras if c.name != "wrist")
+        sensor = self._scene().sensors[name]
+        if self._nominal_view is None or self._nominal_view[0] is not sensor:
+            pose = [torch.as_tensor(geo.to_np(getattr(v, "torch", v)).copy(), device=self.device)
+                    for v in (sensor.data.pos_w, sensor.data.quat_w_ros)]
+            self._nominal_view = (sensor, *pose)
+        if self.view["mode"] == "nominal":
+            sensor.set_world_poses(self._nominal_view[1], self._nominal_view[2], convention="ros")
+            return
+        root_pos, root_quat = self._root()
+        pts = random_view(np.random.default_rng(self.view["seed"]), self.view["mode"] == "held_out")
+        eye, target = (torch.as_tensor(root_pos + geo.quat_rotate(root_quat, p), dtype=torch.float32,
+                                       device=self.device).reshape(1, 3) for p in pts)
+        sensor.set_world_poses_from_view(eye, target)
+
+    def _drive_to(self, env: Any, target: np.ndarray) -> None:
+        """Up, across above everything on the table, down; then hold until the arm has arrived."""
+        target = np.clip(np.asarray(target, dtype=np.float64), self.spec.workspace_low, self.spec.workspace_high)
+        here = self._eef_state().astype(np.float64)
+        top = max([float(hi[2]) for _, _, hi in self._obstacles_r()] + [self._table_z])
+        safe = min(max(top + 0.06, here[2], target[2]), float(self.spec.workspace_high[2]))
+        for goal in ([here[0], here[1], safe, here[3], 0.0], [target[0], target[1], safe, target[3], 0.0], target):
+            goal = np.asarray(goal, dtype=np.float64)
+            start = here.copy()
+            n = int(np.ceil(max(np.linalg.norm(goal[:3] - start[:3]) / 0.03, abs(goal[3] - start[3]) / 0.12, 1)))
+            for i in range(n):
+                env.step(self._native_action(start + (goal - start) * (i + 1) / n))
+            here = goal
+        for _ in range(15):
+            env.step(self._native_action(here))
+
     def set_scene(self, spec: SceneSpec) -> None:
         """Switch to another task; the Arena env is rebuilt only if its definition changed."""
         self.spec = spec
@@ -682,6 +727,7 @@ class ArenaEmbodiment:
         # The fingers slide along the hand's y axis.
         self._finger_heading = geo.heading(geo.quat_rotate(self._start_quat_r, np.array([0.0, 1.0, 0.0])))
         self._randomize(seed)
+        self._apply_view()
         self._settle(env)
         self._env_step = 0
         self._start_state_log(seed)
@@ -697,6 +743,10 @@ class ArenaEmbodiment:
         resting = [lo[2] for _, lo, _ in self._obstacles_r()]
         if resting:
             self._table_z = float(np.median(resting))
+        if self.prelude is not None:
+            start = self.prelude(self._observation(scene.instruction))
+            if start is not None:
+                self._drive_to(env, start)
         return self._observation(scene.instruction)
 
     def _settle(self, env: Any) -> None:

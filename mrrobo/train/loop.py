@@ -172,6 +172,10 @@ class RLRun:
     def _agent_params(self) -> dict[str, Any]:
         a, s = self.cfg.agent, self.cfg.sampling
         params = {"temperature": s.temperature, "image_horizon": a.image_horizon, "max_speed_frac": a.max_speed_frac}
+        if a.budget_scale != 1.0:
+            params["budget_scale"] = a.budget_scale
+        if a.view is not None:
+            params["view"] = a.view
         if self.teacher_only:
             params["teacher"] = True
             options = self.cfg.demos.teacher_options()

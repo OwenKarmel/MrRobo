@@ -218,3 +218,35 @@ def test_chat_template_renders_the_note_before_the_targets():
     text = renderer.decode(renderer.assistant_call_ids(
         "move_to", {"note": "The banana is at about (141, 97).", "targets": {"x": 0.52, "y": -0.13}}))
     assert text.index("<parameter=note>") < text.index("(141, 97)") < text.index("<parameter=targets>") < text.index("0.52")
+
+
+def test_relative_note_uses_the_wrist_image_only_when_the_target_shows_there():
+    import types
+
+    from mrrobo.embodiments.projection import CameraModel
+    from mrrobo.train.teacher import relative_note
+
+    K = np.array([[100.0, 0, 128], [0, 100, 128], [0, 0, 1]])
+    down = np.array([[1.0, 0, 0], [0, -1, 0], [0, 0, -1]])  # looking down: image right = +x, image up = +y
+    wrist = CameraModel(K, np.array([0.4, 0.0, 0.4]), down, 256, 256)
+    scene = CameraModel(K, np.array([0.5, 0.0, 1.0]), down, 256, 256)
+    goal = types.SimpleNamespace(object="banana", destination="bowl")
+    hand = np.array([0.4, 0.0, 0.3, 0.0, 0.0])
+    cams = {"external": scene, "wrist": wrist}
+    note = relative_note("grasp", goal, cams, np.array([0.5, 0.0, 0.0]), hand, np.array([0.5, 0.0, 0.1, 0.0, 0.0]))
+    assert note == "In the wrist image the banana is right of the spot under the gripper, about 10 cm away; move x +0.10."
+    # far down the wrist image, behind the gripper: read it off the scene image
+    note = relative_note("grasp", goal, cams, np.array([0.4, -0.3, 0.0]), hand, np.array([0.4, -0.3, 0.1, 1.0, 0.0]))
+    assert note.startswith("In the external image the banana is below") and "move y -0.30 and turn" in note
+
+
+def test_random_views_keep_the_held_out_sector_free():
+    from mrrobo.embodiments.cameras import HELD_OUT_AZIMUTH, VIEW_CENTER, random_view
+
+    def azimuths(held_out):
+        eyes = [random_view(np.random.default_rng(i), held_out)[0] - VIEW_CENTER for i in range(300)]
+        return np.rad2deg([np.arctan2(e[1], e[0]) for e in eyes])
+
+    lo, hi = HELD_OUT_AZIMUTH
+    assert not np.any((azimuths(False) > lo) & (azimuths(False) < hi))
+    assert np.all((azimuths(True) >= lo) & (azimuths(True) <= hi))

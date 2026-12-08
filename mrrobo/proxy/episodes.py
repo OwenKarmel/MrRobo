@@ -151,9 +151,10 @@ class EpisodeStore:
         logprobs: list[float],
         turn: Turn,
         adapter: str | None,
+        trained: bool = True,
     ) -> None:
         with self._lock:
-            ep.append(sampled_ids, 1, logprobs)
+            ep.append(sampled_ids, int(trained), logprobs)
             ep.seen = ep.seen + _fingerprint([assistant_message])
             ep.turns.append(turn)
             if adapter is not None:

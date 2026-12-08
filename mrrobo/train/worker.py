@@ -10,15 +10,18 @@ episode key, which is how the proxy files every turn under the right episode.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import logging
 import os
 import tempfile
 import time
 import traceback
+import zlib
 from pathlib import Path
 from typing import Any
 
 import httpx
+import numpy as np
 
 from mrrobo.embodiments.scene_spec import SceneSpec
 from mrrobo.reward import outcomes_from_eval_log
@@ -56,13 +59,28 @@ def make_agent(proxy: str, episode_key: str, agent: dict[str, Any], spec: SceneS
     )
 
 
+def episode_view(mode: str | None, task: str, seed: int) -> dict[str, Any] | None:
+    """The scene-camera setting of one episode, a function of the task and seed. A worker's camera
+    keeps its last pose, so a job without a mode puts the nominal one back."""
+    key = [zlib.crc32(task.encode()), seed]
+    if mode == "mixed":
+        mode = "nominal" if np.random.default_rng([*key, 1]).random() < 0.25 else "random"
+    return {"mode": mode or "nominal", "seed": key}
+
+
 def run_episode(embodiment: Any, job: dict[str, Any], proxy: str, log_root: Path) -> dict[str, Any]:
     from inspect_robots import eval as inspect_eval
 
     from mrrobo.tasks.inspect_task import build_task
 
     spec = SceneSpec.load(Path(job["task_dir"]))
+    params = job.get("agent", {})
+    scale = float(params.get("budget_scale", 1.0))
+    if scale != 1.0:
+        spec = dataclasses.replace(spec, max_tool_calls=min(45, round(spec.max_tool_calls * scale)),
+                                   max_env_steps=round(spec.max_env_steps * scale))
     embodiment.set_scene(spec)
+    embodiment.view = episode_view(params.get("view"), spec.task_name, int(job["seed"]))
     # The teacher reads the privileged planning snapshot (computed lazily, only when read).
     embodiment.privileged = bool(job.get("agent", {}).get("teacher"))
     task = build_task(spec, [int(job["seed"])])
@@ -70,6 +88,7 @@ def run_episode(embodiment: Any, job: dict[str, Any], proxy: str, log_root: Path
     if agent.get("teacher_options") is not None:  # the teacher's deliberate misses follow the episode seed
         agent["teacher_options"] = {**agent["teacher_options"], "seed": int(job["seed"])}
     policy = make_agent(proxy, job["episode_key"], agent, spec)
+    embodiment.prelude = getattr(policy, "start_pose", None)
     log_dir = log_root / job["episode_key"].replace("/", "__")
     logs = inspect_eval(
         task,

@@ -62,3 +62,22 @@ def add_cameras(env_cfg: Any, cameras: Any, front_sensor: str = "front_cam") -> 
                 offset=CameraCfg.OffsetCfg(pos=pos, rot=quat, convention="world"),
             ),
         )
+
+
+VIEW_CENTER = np.array([0.5, 0.0, 0.05])
+"""Roughly the middle of the tabletop workspace, robot frame (m)."""
+HELD_OUT_AZIMUTH = (-75.0, -45.0)
+"""Camera azimuths (degrees about ``VIEW_CENTER``; 0 = facing the robot) never used for training views."""
+MAX_AZIMUTH = 145.0  # beyond it the camera would sit in or behind the robot
+
+
+def random_view(rng: np.random.Generator, held_out: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """``(eye, target)`` in the robot frame of a random scene camera looking at the tabletop."""
+    lo, hi = HELD_OUT_AZIMUTH
+    while True:
+        azimuth = rng.uniform(lo, hi) if held_out else rng.uniform(-MAX_AZIMUTH, MAX_AZIMUTH)
+        if held_out or not lo <= azimuth <= hi:
+            break
+    r, a = rng.uniform(0.55, 0.95), np.deg2rad(azimuth)
+    eye = np.array([VIEW_CENTER[0] + r * np.cos(a), VIEW_CENTER[1] + r * np.sin(a), rng.uniform(0.45, 0.95)])
+    return eye, VIEW_CENTER + rng.uniform([-0.08, -0.08, -0.05], [0.08, 0.08, 0.05])

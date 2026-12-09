@@ -184,6 +184,9 @@ class SFTConfig:
     """Share of demonstration episodes held out for the validation loss."""
     manifests: tuple[str, ...] = ()
     """Demonstration manifests to train on; empty: the run's own ``demos/manifest.jsonl``."""
+    init_adapter: str | None = None
+    """Continue from this adapter (more passes) instead of a fresh LoRA. The same seed and manifests
+    give the same validation split. Its ``optimizer.pt``, when there is one beside it, is loaded too."""
 
 
 @dataclass(frozen=True)

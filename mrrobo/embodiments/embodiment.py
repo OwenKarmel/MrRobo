@@ -782,7 +782,8 @@ class ArenaEmbodiment:
     def reset(self, scene: Any, *, seed: int | None = None) -> Any:
         env = self._ensure_env()
         seed = 0 if seed is None else int(seed)
-        self._seed_layout(env, seed)
+        # inspect-robots passes a seed derived from the episode's; the episode's own keeps blocks shared.
+        self._seed_layout(env, int((getattr(scene, "metadata", None) or {}).get("seed", seed)))
         env.reset(seed=seed)
         self._gripper_closed = False
         _, self._start_quat_r = self._tcp_pose_r()

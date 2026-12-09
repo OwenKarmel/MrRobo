@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from mrrobo.proxy.episodes import EpisodeStore, PrefixMismatch, Turn
 from mrrobo.proxy.jobs import JobQueue
@@ -29,6 +29,11 @@ from mrrobo.proxy.sampler import Sampler
 from mrrobo.proxy.toolcalls import parse_tool_calls
 
 logger = logging.getLogger(__name__)
+
+TEACHER_FIELD = "mrrobo_teacher"
+"""Request-body field a teacher agent (:mod:`mrrobo.train.teacher`) adds: the tool call to record
+instead of sampling, ``{"name": ..., "arguments": {...}}``; ``"train": False`` keeps the turn out of the
+loss (a deliberate miss: part of the history, not something to imitate)."""
 
 
 class Proxy:
@@ -62,7 +67,14 @@ class Proxy:
         prepared = self.store.prepare(key, messages, tools)
         prompt_len = len(prepared.token_ids)
         budget = min(self.max_output_tokens, self.max_model_len - prompt_len)
-        if budget <= 0:
+        teacher = body.get(TEACHER_FIELD)
+        if teacher is not None:
+            # A teacher demonstration: the turn is the teacher's tool call, tokenized as the model
+            # would sample it, so the episode log is a supervised example in the policy's own format.
+            ids = self.renderer.assistant_call_ids(teacher["name"], teacher["arguments"])
+            logprobs, finish, cached = [0.0] * len(ids), "stop", 0
+            text = self.renderer.decode([t for t in ids if t != self.renderer.im_end_id])
+        elif budget <= 0:
             text, ids, logprobs, finish, cached = "Context window exhausted.", [], [], "length", 0
         else:
             result = await self.sampler.sample(
@@ -100,6 +112,7 @@ class Proxy:
                 latency_s=time.monotonic() - t0,
             ),
             self.sampler.adapter_name,
+            trained=teacher is None or bool(teacher.get("train", True)),
         )
         return {
             "id": f"chatcmpl-{uuid.uuid4().hex}",
@@ -167,7 +180,7 @@ def make_app(proxy: Proxy) -> FastAPI:
     async def next_job(request: Request) -> Any:
         worker = (await request.json())["worker"]
         job = await proxy.jobs.next(worker)
-        return job or JSONResponse({}, status_code=204)
+        return job or Response(status_code=204)  # no body: a 204 must not carry one
 
     @app.post("/jobs/result")
     async def job_result(request: Request) -> dict[str, Any]:

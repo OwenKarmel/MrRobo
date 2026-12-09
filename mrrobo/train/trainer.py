@@ -2,7 +2,8 @@
 
 Each training episode is one sequence (prompt and sampled tokens interleaved, full image
 history), read from the proxy's token log. Logits are computed only at positions that predict a
-sampled token (``logits_to_keep``): full-vocabulary logits over ~11.5k positions would need ~11 GB.
+sampled token, and the vocabulary projection runs in chunks of positions (``chunked_token_logprobs``):
+full-vocabulary logits over ~11.5k positions would need ~11 GB.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from mrrobo.train.loss import importance_sampling_loss, sft_loss
+from mrrobo.train.loss import cispo_loss, importance_sampling_loss, sft_loss
 
 logger = logging.getLogger(__name__)
 
@@ -125,31 +126,50 @@ class LocalTrainer:
             vision = self.processor.image_processor(images=ep["images"], return_tensors="pt")
             inputs["pixel_values"] = vision["pixel_values"].to(self.device, torch.bfloat16)
             inputs["image_grid_thw"] = vision["image_grid_thw"].to(self.device)
-        logits = self.model(**inputs).logits[0].float()
-        logp = torch.log_softmax(logits, dim=-1)
+            # Multimodal RoPE needs each position's modality (1 = image token), which the processor
+            # returns alongside input_ids; the episode log has only the ids, so rebuild it.
+            image_token = self.processor.tokenizer.convert_tokens_to_ids("<|image_pad|>")
+            inputs["mm_token_type_ids"] = (ids == image_token).to(torch.int32)
+        # The backbone's final hidden states at the kept positions; the vocabulary projection and
+        # log-softmax run in chunks (chunked_token_logprobs) instead of over all positions at once.
+        lm = self.model.get_base_model() if hasattr(self.model, "get_base_model") else self.model
+        del inputs["logits_to_keep"]
+        hidden = lm.model(**inputs, use_cache=False)[0][0, keep]
         target_ids = ids[0, torch.as_tensor(targets, device=self.device)]
-        token_logp = logp.gather(-1, target_ids[:, None])[:, 0]
+        token_logp = chunked_token_logprobs(hidden, lm.lm_head, target_ids)
         sampler = torch.as_tensor(ep["sampler_logprobs"][targets], device=self.device)
         ones = torch.ones_like(token_logp)
         return token_logp, sampler, ones
 
-    def train_step(self, episodes: list[TrainEpisode], ratio_clip: float | None = None) -> dict[str, float]:
+    def train_step(
+        self,
+        episodes: list[TrainEpisode],
+        ratio_clip: float | None = None,
+        loss_kind: str = "importance_sampling",
+        cispo_max_ratio: float = 2.0,
+    ) -> dict[str, float]:
         """One optimizer step over all episodes (gradient accumulation, one episode per micro-batch)."""
         torch = self.torch
         self.to_device()
         self.model.train()
         self.optimizer.zero_grad(set_to_none=True)
-        totals = {"loss": 0.0, "tokens": 0.0, "mean_ratio": 0.0, "kl_sampler_learner": 0.0}
+        totals = {"loss": 0.0, "tokens": 0.0, "mean_ratio": 0.0, "kl_sampler_learner": 0.0, "clipped_frac": 0.0}
+        # CISPO averages over every sampled token of the step.
+        step_tokens = float(sum(json.loads((e.path / "episode.json").read_text())["num_sampled"] for e in episodes))
         for item in episodes:
             ep = load_episode(item.path)
             logp, sampler, mask = self._token_logprobs(ep)
             adv = torch.full_like(logp, item.advantage)
-            loss, stats = importance_sampling_loss(logp, sampler, adv, mask, ratio_clip)
+            if loss_kind == "cispo":
+                loss, stats = cispo_loss(logp, sampler, adv, mask, cispo_max_ratio, step_tokens)
+            else:
+                loss, stats = importance_sampling_loss(logp, sampler, adv, mask, ratio_clip)
             loss.backward()
             totals["loss"] += float(loss)
             totals["tokens"] += stats["tokens"]
             totals["mean_ratio"] += stats["mean_ratio"] * stats["tokens"]
             totals["kl_sampler_learner"] += stats["kl_sampler_learner"] * stats["tokens"]
+            totals["clipped_frac"] += stats.get("clipped_frac", 0.0) * stats["tokens"]
         n_tok = max(totals["tokens"], 1.0)
         grad_norm = torch.nn.utils.clip_grad_norm_(
             [p for p in self.model.parameters() if p.requires_grad], self.max_grad_norm
@@ -160,6 +180,7 @@ class LocalTrainer:
             "tokens": totals["tokens"],
             "mean_ratio": totals["mean_ratio"] / n_tok,
             "kl_sampler_learner": totals["kl_sampler_learner"] / n_tok,
+            "clipped_frac": totals["clipped_frac"] / n_tok,
             "grad_norm": float(grad_norm),
             "episodes": len(episodes),
         }
@@ -181,10 +202,58 @@ class LocalTrainer:
             self.optimizer.step()
         return float(np.mean(losses)) if losses else 0.0
 
+    def sft_loss_mean(self, paths: list[Path]) -> float:
+        """Mean per-token SFT loss over ``paths`` without updating (held-out validation)."""
+        self.to_device()
+        self.model.eval()
+        losses = []
+        with self.torch.no_grad():
+            for path in paths:
+                logp, _, mask = self._token_logprobs(load_episode(path))
+                losses.append(float(sft_loss(logp, mask)))
+        return float(np.mean(losses)) if losses else 0.0
+
     def save_adapter(self, path: Path) -> Path:
         path.mkdir(parents=True, exist_ok=True)
         self.model.save_pretrained(path)
         return path
+
+    def save_optimizer(self, path: Path) -> None:
+        """Write the AdamW state to ``path`` and drop older steps' files beside it."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        self.torch.save(self.optimizer.state_dict(), tmp)
+        tmp.replace(path)
+        for old in path.parent.glob("*.pt"):
+            if old != path:
+                old.unlink()
+
+    def load_optimizer(self, path: Path) -> None:
+        self.optimizer.load_state_dict(self.torch.load(path, map_location="cpu", weights_only=True))
+        _optimizer_to(self.optimizer, self.device if self.on_device else "cpu")
+
+
+LOGP_CHUNK = 512
+"""Positions per chunk of chunked_token_logprobs: 512 x ~248k vocabulary x fp32 is ~0.5 GB."""
+
+
+def chunked_token_logprobs(hidden: Any, head: Any, target_ids: Any, chunk: int = LOGP_CHUNK) -> Any:
+    """``log_softmax(head(hidden).float())`` gathered at ``target_ids``, one chunk of positions at a time.
+
+    Same values and gradients as the full computation, but the full-vocabulary logits (and their
+    fp32 copy and log-softmax) exist for only ``chunk`` positions at once: each chunk is
+    checkpointed, so backward recomputes its logits instead of keeping them.
+    """
+    import torch
+    from torch.utils.checkpoint import checkpoint
+
+    def piece(h: Any, t: Any) -> Any:
+        logits = head(h).float()
+        return logits.gather(-1, t[:, None])[:, 0] - torch.logsumexp(logits, dim=-1)
+
+    out = [checkpoint(piece, hidden[i : i + chunk], target_ids[i : i + chunk], use_reentrant=False)
+           for i in range(0, hidden.shape[0], chunk)]
+    return torch.cat(out) if out else hidden.new_zeros(0, dtype=torch.float32)
 
 
 def _optimizer_to(optimizer: Any, device: str) -> None:
@@ -194,18 +263,18 @@ def _optimizer_to(optimizer: Any, device: str) -> None:
                 state[key] = value.to(device)
 
 
-def make_trainer(cfg: Any) -> LocalTrainer:
+def make_trainer(cfg: Any, learning_rate: float | None = None, init_adapter: str | None = "config") -> LocalTrainer:
     cfg.check_backend()
     return LocalTrainer(
         cfg.model.base_model,
         cfg.model.revision,
         lora_rank=cfg.model.lora_rank,
         lora_alpha=cfg.model.lora_alpha,
-        learning_rate=cfg.train.learning_rate,
+        learning_rate=cfg.train.learning_rate if learning_rate is None else learning_rate,
         betas=tuple(cfg.train.adam_betas),
         weight_decay=cfg.train.weight_decay,
         max_grad_norm=cfg.train.max_grad_norm,
         gradient_checkpointing=cfg.train.gradient_checkpointing,
         device="cuda",
-        init_adapter=cfg.model.init_adapter,
+        init_adapter=cfg.model.init_adapter if init_adapter == "config" else init_adapter,
     )

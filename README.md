@@ -9,9 +9,23 @@ installed.
 
 ## Status
 
-Partially implemented: native RoboLab DROID task catalog.
+Partially implemented: native RoboLab DROID task catalog, 19 DROID tasks for LLM agents in Harbor,
+and SFT + GRPO training of a Qwen3.5-4B agent on them.
 
 To be implemented: custom tasks (EHSBench).
+
+## When to use Harbor
+
+Every LLM-agent episode runs the same code (`mrrobo.train.worker.run_episode`), in one of two ways:
+
+| | Harbor (`harbor run -p harbor/droid ...`) | Direct workers (`mrrobo droid ...`) |
+|---|---|---|
+| Use for | **headline results**, and anything others should reproduce | training, demonstrations, quick checks |
+| Isolation | a fresh container and simulator per trial, scored by the task's verifier | simulators stay open between episodes |
+| Speed | slower: every trial starts Isaac Sim | faster |
+
+Quote success rates from Harbor runs, and label numbers from direct workers as such. Compare models on
+the same seeds, call budget and camera setting.
 
 ## Generate and run tasks
 
@@ -82,10 +96,46 @@ tasks' `docker-compose.yaml`; regenerate without `--rootless-podman` for Docker)
 docker build -f docker/mrrobo-worker.Dockerfile --build-arg ARENA_IMAGE=isaaclab_arena:a72262a0f1 \
   -t mrrobo-worker:latest .          # add --build-arg TORCH_CUDA=cu128 on drivers older than 580
 export MRROBO_GPU=0 MRROBO_ISAAC_CACHE=$HOME/isaac-cache
-mkdir -p $MRROBO_ISAAC_CACHE/{kit,ov,glcache,computecache,ov-data}
+mkdir -p $MRROBO_ISAAC_CACHE/{kit,ov,glcache,computecache,ov-data,layouts}
 harbor run -p harbor/droid -a oracle -e podman --override-gpus 0 --cpus ignore --memory ignore \
   -n 2 -k 1 -o runs/droid-oracle-harbor/jobs --job-name oracle
 ```
 
-For the LLM agent, use `-a mrrobo.harbor.agent:MrroboAgent` with the policy proxy serving the model
-on the host (see `mrrobo.harbor.agent` for its `--ae` settings).
+For the LLM agent, serve the model on the host with the policy proxy, then run `MrroboAgent`. Give it
+the call budget the model was trained with (the default is the task's own, 15 per object):
+
+```sh
+mrrobo proxy <run config> --adapter <adapter dir>      # leave out --adapter for the base model
+harbor run -p harbor/droid -a mrrobo.harbor.agent:MrroboAgent -e podman --override-gpus 0 \
+  --cpus ignore --memory ignore -n 2 -k 1 -o runs/headline/jobs --job-name <model>-s10000 \
+  --ae MRROBO_BASE_URL=http://127.0.0.1:8400/v1 --ae MRROBO_SEED=10000 \
+  --ae MRROBO_CALL_BUDGET=50 --ae MRROBO_MIN_ENV_STEPS=2000
+```
+
+`MRROBO_BASE_URL` must use the run config's `proxy_port`. One `harbor run` covers one seed; repeat it
+with other `MRROBO_SEED` values. `mrrobo.harbor.agent` lists the other settings.
+
+A seed fixes the object layout. Layouts are solved 25 seeds at a time and saved, by default under
+`~/.cache/mrrobo/layouts` for direct workers and `$MRROBO_ISAAC_CACHE/layouts` for Harbor. Set
+`MRROBO_LAYOUT_CACHE` to one directory for both so they use the same scenes.
+
+### Training
+
+`mrrobo droid demos | sft | rates | plan | grpo <config>` runs the pipeline in
+`mrrobo.train.droid_pipeline`: the scripted oracle demonstrates through the agent's own tool calls
+(`mrrobo.train.teacher`), SFT warm-starts the model, and GRPO continues from there.
+
+GRPO has used three rewards (`mrrobo.reward`). All give 1 for a success, minus a penalty per malformed
+tool call; they differ in what an unsolved attempt earns:
+
+| | `reward.mode` | unsolved attempt | cap | malformed call |
+|---|---|---|---|---|
+| **reward v0** | `partial`, before the strict grasp check (27bbec8) | grasp 0.1 (the loose check, now "nearby"), lift 0.1, transport 0.2 | 0.4 | -0.05 |
+| **reward v1** | `partial` | nearby 0.1, strict grasp 0.05, lift 0.1, transport 0.2 | 0.4 | -0.05 |
+| **reward v2** | `closer` | getting closer 0-0.1, nearby 0.05, grasp 0.05, lift 0.1, carrying closer 0-0.1, over the destination 0.1 | 0.5 | -0.02 |
+
+v1 split v0's loose grasp check into "nearby" and a strict grasp, and counts lifts of thin features
+such as a rim or stem. v2 adds graded credit: how close the gripper was when it last closed, and how
+close the lifted object was to its destination when let go. Results from before v1 load with their
+loose grasp as "nearby". The demonstration and SFT configs use `success_tiebreak`, which only labels
+episodes; it does not train anything.

@@ -163,6 +163,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--adapter", default=None)
     p.set_defaults(fn=cmd_proxy)
 
+    p = sub.add_parser("droid", help="DROID warm start and GRPO stages: demos, sft, rates, plan, grpo",
+                       add_help=False)
+    p.add_argument("rest", nargs=argparse.REMAINDER)
+    p.set_defaults(fn=lambda a: __import__("mrrobo.train.droid_pipeline", fromlist=["main"]).main(a.rest))
+
     p = sub.add_parser("worker", help="run one simulator worker (inside the Arena runtime)")
     p.add_argument("--proxy", required=True)
     p.add_argument("--worker-id", required=True)

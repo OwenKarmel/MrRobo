@@ -102,5 +102,21 @@ class QwenRenderer:
         delta = text[cut:]
         return Rendered(self._tokenize(delta, images), images, delta)
 
+    def assistant_call_ids(self, name: str, arguments: dict[str, Any]) -> list[int]:
+        """Tokens of an assistant turn that is exactly one tool call, as the chat template renders it
+        after the generation prompt (``<tool_call>...</tool_call><|im_end|>``): what the model would
+        sample to make that call. Used for teacher demonstrations."""
+        user = [{"role": "user", "content": "."}]
+        call = {"type": "function", "function": {"name": name, "arguments": arguments}}
+        prompt = self._template(user, None)
+        full = self.processor.apply_chat_template(
+            user + [{"role": "assistant", "content": "", "tool_calls": [call]}],
+            add_generation_prompt=False, tokenize=False, enable_thinking=self.enable_thinking,
+        )
+        assert full.startswith(prompt), "the chat template renders past assistant turns differently"
+        body = full[len(prompt):]
+        body = body[: body.index(IM_END) + len(IM_END)]
+        return self.tokenizer(body, add_special_tokens=False)["input_ids"]
+
     def decode(self, token_ids: list[int]) -> str:
         return self.tokenizer.decode(token_ids, skip_special_tokens=False)

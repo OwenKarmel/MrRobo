@@ -22,14 +22,23 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-SUBTASKS = ("grasp", "lift", "transport")
-PARTIAL_CREDIT = {"grasp": 0.1, "lift": 0.1, "transport": 0.2}
+SUBTASKS = ("nearby", "grasp", "lift", "transport")
+PARTIAL_CREDIT = {"nearby": 0.1, "grasp": 0.05, "lift": 0.1, "transport": 0.2}
+"""Reward v1 (``mode='partial'``; v0 was the same before the strict check, with the loose check as
+"grasp"). ``nearby`` is the loose check formerly called "grasp" (same 0.1); ``grasp`` is the strict test
+(the object between the finger pads; mrrobo.embodiments.predicates), worth 0.05 more, so the
+cumulative credit runs nearby 0.1 < grasp 0.15 < lift 0.2-0.25 < transport 0.4 (the cap)."""
 PARTIAL_CAP = 0.4
 """Near-miss credit is capped below a success."""
 
+CLOSER_CREDIT = {"reach": 0.1, "nearby": 0.05, "grasp": 0.05, "lift": 0.1, "carry": 0.1, "transport": 0.1}
+"""Reward v2, mode ``closer``: ``reach`` and ``carry`` are graded 0-1 (mrrobo.embodiments.progress), the rest
+are the subtask flags; 0.5 in all, below a success."""
+PROGRESS = ("reach", "carry")
+
 SCORE_SUCCESS = "lb_success"
 SCORE_CHUNKS = "lb_model_chunks"
-_SCORE_SUBTASK = {name: f"lb_{name}" for name in SUBTASKS}
+_SCORE_SUBTASK = {name: f"lb_{name}" for name in (*SUBTASKS, *PROGRESS)}
 
 # Mirrors inspect_robots_agent.policy._MAX_CONSECUTIVE_FAILURES: a trial the policy aborts
 # after this many consecutive failed calls errors out and is never scored by inspect-robots.
@@ -43,6 +52,7 @@ class EpisodeOutcome:
     seed: int | None
     success: bool
     grasp: bool
+    """The strict grasp test (False in results from before it existed)."""
     lift: bool
     transport: bool
     llm_calls: int
@@ -50,6 +60,16 @@ class EpisodeOutcome:
     status: str
     """'scored', 'policy_error' (the agent gave up after repeated malformed calls) or 'infra_error'."""
     error: str | None = None
+    nearby: bool = False
+    """The loose check formerly called "grasp": closed with the fingers stopped near the object."""
+    reach: float = 0.0
+    """How close the gripper was to the object when it last closed, 0-1 (mrrobo.embodiments.progress)."""
+    carry: float = 0.0
+    """How close the lifted object was to its destination when it was let go, 0-1."""
+
+    @property
+    def closer_score(self) -> float:
+        return 1.0 if self.success else sum(w * float(getattr(self, k)) for k, w in CLOSER_CREDIT.items())
 
     @property
     def partial_score(self) -> float:
@@ -57,19 +77,35 @@ class EpisodeOutcome:
             return 1.0
         return min(PARTIAL_CAP, sum(PARTIAL_CREDIT[s] for s in SUBTASKS if getattr(self, s)))
 
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any]) -> EpisodeOutcome:
+        """From :meth:`to_json` output, including results written before the strict grasp test
+        existed: their ``grasp`` was the loose check, so it becomes ``nearby``."""
+        data = {k: v for k, v in data.items() if k not in ("partial_score", "closer_score")}
+        if "nearby" not in data:
+            data["nearby"], data["grasp"] = bool(data.get("grasp")), False
+        return cls(**data)
+
     def to_json(self) -> dict[str, Any]:
-        return {**asdict(self), "partial_score": self.partial_score}
+        return {**asdict(self), "partial_score": self.partial_score, "closer_score": round(self.closer_score, 4)}
 
 
-def episode_reward(outcome: EpisodeOutcome, mode: str = "partial", malformed_penalty: float = 0.05) -> float:
-    """Training reward: 1.0 on success, else partial subtask credit (``mode='partial'``) or 0,
-    minus ``malformed_penalty`` per malformed tool call."""
-    assert mode in ("partial", "binary"), mode
+def episode_reward(outcome: EpisodeOutcome, mode: str = "partial", malformed_penalty: float = 0.05,
+                   tiebreak_weight: float = 0.1) -> float:
+    """Training reward: 1.0 on success, else partial subtask credit (``mode='partial'``), that plus graded
+    credit for getting closer (``mode='closer'``, ``CLOSER_CREDIT``), a small
+    share of it (``mode='success_tiebreak'``, ``tiebreak_weight``) or 0, minus ``malformed_penalty``
+    per malformed tool call."""
+    assert mode in ("partial", "closer", "binary", "success_tiebreak"), mode
     assert outcome.status != "infra_error", "infra errors are retried, never rewarded"
     if outcome.success:
         base = 1.0
     elif mode == "partial":
         base = outcome.partial_score
+    elif mode == "closer":
+        base = outcome.closer_score
+    elif mode == "success_tiebreak":
+        base = tiebreak_weight * outcome.partial_score
     else:
         base = 0.0
     return base - malformed_penalty * outcome.malformed_calls
@@ -87,6 +123,14 @@ def _latched_subtasks(record: Any) -> dict[str, bool]:
         for name in SUBTASKS:
             flags[name] = flags[name] or bool(subtasks.get(name, False))
     return flags
+
+
+def _last_progress(record: Any, name: str) -> float:
+    for step in reversed(record.steps):
+        progress = (step.result.info or {}).get("progress")
+        if progress:
+            return float(progress[name])
+    return 0.0
 
 
 def _record_success(record: Any) -> bool:
@@ -122,6 +166,8 @@ def episode_scorers() -> list[Any]:
     scorers = [_FnScorer(SCORE_SUCCESS, _record_success), _FnScorer(SCORE_CHUNKS, _model_chunks)]
     for name in SUBTASKS:
         scorers.append(_FnScorer(_SCORE_SUBTASK[name], lambda r, n=name: _latched_subtasks(r)[n]))
+    for name in PROGRESS:
+        scorers.append(_FnScorer(_SCORE_SUBTASK[name], lambda r, n=name: _last_progress(r, n)))
     return scorers
 
 
@@ -152,14 +198,18 @@ def outcomes_from_scene_result(sample: Any) -> list[EpisodeOutcome]:
         llm_calls = int((meta.get("llm_usage") or {}).get("llm_calls", 0))
         if scores and scores.get(SCORE_SUCCESS) is not None:
             chunks = int(scores.get(SCORE_CHUNKS) or 0)
+            legacy = _SCORE_SUBTASK["nearby"] not in scores  # before the strict test: lb_grasp was the loose check
             outcomes.append(
                 EpisodeOutcome(
                     scene_id=scene_id,
                     seed=seed,
                     success=bool(scores[SCORE_SUCCESS]),
-                    grasp=bool(scores.get(_SCORE_SUBTASK["grasp"])),
+                    nearby=bool(scores.get(_SCORE_SUBTASK["grasp" if legacy else "nearby"])),
+                    grasp=False if legacy else bool(scores.get(_SCORE_SUBTASK["grasp"])),
                     lift=bool(scores.get(_SCORE_SUBTASK["lift"])),
                     transport=bool(scores.get(_SCORE_SUBTASK["transport"])),
+                    reach=float(scores.get(_SCORE_SUBTASK["reach"]) or 0.0),
+                    carry=float(scores.get(_SCORE_SUBTASK["carry"]) or 0.0),
                     llm_calls=llm_calls,
                     malformed_calls=max(0, llm_calls - chunks),
                     status="scored",

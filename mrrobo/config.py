@@ -10,7 +10,10 @@ from typing import Any, Literal
 import yaml
 
 PolicyBackend = Literal["local", "tinker"]
-RewardMode = Literal["partial", "binary"]
+RewardMode = Literal["partial", "closer", "binary", "success_tiebreak"]
+"""``partial`` is reward v1 (v0 before the strict grasp check), ``closer`` is reward v2 (README, Training)."""
+LossKind = Literal["importance_sampling", "cispo"]
+KeepRule = Literal["reward_spread", "success_spread"]
 
 
 @dataclass(frozen=True)
@@ -36,6 +39,9 @@ class SamplingConfig:
     """Share of the learner GPU vLLM may claim (it must be free when the engine starts)."""
     max_num_seqs: int | None = None
     """vLLM's concurrent-sequence cap (None: vLLM's default); lower it with a small memory share."""
+    max_images: int = 40
+    """vLLM's per-prompt image limit; with the full image history (``agent.image_horizon: null``) it
+    must cover every observation's images over the task's whole tool-call budget."""
 
 
 @dataclass(frozen=True)
@@ -47,12 +53,23 @@ class AgentConfig:
     """None keeps the full image history, so every turn's prompt prefixes the next."""
     max_speed_frac: float = 0.3
     camera_px: int = 256
+    budget_scale: float = 1.0
+    """Scales every task's tool-call budget (at most 45 calls) and step budget."""
+    call_budget: int | None = None
+    """Tool calls every task gets, in place of its own (scaled) budget."""
+    min_env_steps: int | None = None
+    """Raise every task's step budget to at least this, so the calls are the limit that binds."""
+    view: str | None = None
+    """Scene camera per episode: ``random`` (training views), ``held_out`` (azimuths never trained on),
+    ``mixed`` (a quarter nominal, the rest random), ``nominal``; None never touches the camera."""
 
 
 @dataclass(frozen=True)
 class RewardConfig:
     mode: RewardMode = "partial"
     malformed_penalty: float = 0.05
+    tiebreak_weight: float = 0.1
+    """``success_tiebreak``: 1 on success, else this times the partial (nearby/grasp/lift/transport) credit."""
 
 
 @dataclass(frozen=True)
@@ -69,6 +86,35 @@ class TrainConfig:
     drop_zero_variance_groups: bool = True
     importance_ratio_clip: float | None = None
     """None = plain token-level importance sampling (Tinker's ``importance_sampling`` loss)."""
+    loss: LossKind = "importance_sampling"
+    """``cispo``: the clipped importance weight (``cispo_max_ratio``) is a constant multiplier on
+    every token's log-probability gradient, averaged over the step's tokens."""
+    cispo_max_ratio: float = 2.0
+    keep: KeepRule = "reward_spread"
+    """Which groups train: any reward spread (``drop_zero_variance_groups``), or only groups whose
+    tries differ in success, so a malformed-call penalty or partial credit alone never makes a group
+    count."""
+    schedule: str | None = None
+    """A fixed row file (``mrrobo droid plan``): every step's (task, seed) groups, then spares. None
+    samples groups from the curriculum."""
+    min_kept_groups: int = 0
+    """With a schedule: if fewer groups than this are kept, run spare rows once to top up."""
+    prestart_spares: bool = False
+    """With a schedule and ``min_kept_groups``: queue the next ``min_kept_groups`` spare groups
+    behind the planned ones, so idle workers run them while the slowest planned episodes finish.
+    Once the planned groups are in, the same top-up rule applies (the first ``min_kept_groups - kept``
+    spares are used, in order); unneeded spares still queued are cancelled, and ones already running
+    are discarded. Only which wall-clock round the spares run in changes."""
+    stop_after_hours: float | None = None
+    """Stop after the step during which this much wall-clock time has passed (adapter saved)."""
+    start_step: int = 0
+    """Resume a stopped run: the first step index to run (steps ``start_step .. steps - 1``). Point
+    ``model.init_adapter`` at the stopped run's ``adapters/step<start_step:03d>`` and give the new run
+    its own ``name``. Schedule rows, episode tags and adapter names follow the step index, so the
+    continued steps get the seeds and names the stopped run would have used. Optimizer state is not
+    saved, so AdamW starts fresh."""
+    start_spares_used: int = 0
+    """Resume with a schedule: spare rows the stopped run already used (its last ``spares_used``)."""
 
 
 @dataclass(frozen=True)
@@ -86,6 +132,73 @@ class EvalConfig:
     dev_seed_offset: int = 10_000
     """Dev seeds come from this held-out range of the train tasks."""
     final_seeds: tuple[int, ...] = tuple(range(20_000, 20_025))
+
+
+@dataclass(frozen=True)
+class DemosConfig:
+    """Teacher demonstrations (``mrrobo droid demos``): the scripted oracle driving the agent."""
+
+    seeds_per_task: int = 20
+    seed_start: int = 0
+    """Seeds ``seed_start .. seed_start + seeds_per_task - 1`` of every train task."""
+    # The teacher's options (mrrobo.train.teacher.TeacherOptions); the defaults reproduce the
+    # original demonstrations.
+    grounded_notes: bool = False
+    """Approach notes give the target's pixel in the scene camera image and the resulting x, y."""
+    note_first: bool = False
+    """``note`` before ``targets``/``seconds`` in every call's arguments."""
+    approach_error: tuple[float, float] = (0.0, 0.0)
+    """Range (m) of the deliberate horizontal miss of the first approach over an object, which a
+    wrist-camera correction then fixes; (0, 0) for none."""
+    correct_place: bool = False
+    """Also miss and correct the approach over the destination."""
+    settle_s: float = 1.0
+    """Pause after a deliberate miss, so the arm reaches it before the wrist image is read."""
+    reserve_calls_per_goal: int = 10
+    """A miss is injected only if this many calls stay free for every other unfinished goal."""
+    relative_notes: bool = False
+    """Look, move, look again: approach notes say where the target is from the gripper and how far to
+    move, every approach is followed by a settling pause, and misses stay out of the loss."""
+    look_only: bool = False
+    """One-call episodes from a random hand pose around the grasp: only the first move is recorded."""
+
+    def teacher_options(self) -> dict[str, Any]:
+        """The non-default teacher options, as job parameters."""
+        defaults = DemosConfig()
+        keys = ("grounded_notes", "note_first", "approach_error", "correct_place", "settle_s", "reserve_calls_per_goal",
+                "relative_notes", "look_only")
+        out = {k: getattr(self, k) for k in keys if getattr(self, k) != getattr(defaults, k)}
+        if "approach_error" in out:
+            out["approach_error"] = list(out["approach_error"])
+        return out
+
+
+@dataclass(frozen=True)
+class SFTConfig:
+    """Supervised warm start on the successful demonstrations (``mrrobo droid sft``)."""
+
+    epochs: int = 2
+    learning_rate: float = 1e-4
+    batch_episodes: int = 8
+    holdout_frac: float = 0.1
+    """Share of demonstration episodes held out for the validation loss."""
+    manifests: tuple[str, ...] = ()
+    """Demonstration manifests to train on; empty: the run's own ``demos/manifest.jsonl``."""
+
+
+@dataclass(frozen=True)
+class PlanConfig:
+    """The fixed GRPO schedule (``mrrobo droid rates`` then ``mrrobo droid plan``)."""
+
+    rate_seeds_per_task: int = 8
+    rate_seed_offset: int = 10_000
+    """Per-task success is measured on these held-out seeds (the dev range)."""
+    weight_floor: float = 0.03
+    """Weight of a task with measured success 0 or 1 (others: p * (1 - p))."""
+    seed_start: int = 100
+    """GRPO seeds start here (above the demonstration seeds)."""
+    spare_frac: float = 0.25
+    """Extra rows after the last step, for top-ups, as a share of all planned rows."""
 
 
 @dataclass(frozen=True)
@@ -117,6 +230,9 @@ class RunConfig:
     curriculum: CurriculumConfig = field(default_factory=CurriculumConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
     workers: WorkersConfig = field(default_factory=WorkersConfig)
+    demos: DemosConfig = field(default_factory=DemosConfig)
+    sft: SFTConfig = field(default_factory=SFTConfig)
+    plan: PlanConfig = field(default_factory=PlanConfig)
     pins: dict[str, str] = field(default_factory=dict)
     """Package versions recorded for reproducibility (checked at startup)."""
 
@@ -144,6 +260,9 @@ _SECTIONS = {
     "curriculum": CurriculumConfig,
     "eval": EvalConfig,
     "workers": WorkersConfig,
+    "demos": DemosConfig,
+    "sft": SFTConfig,
+    "plan": PlanConfig,
 }
 
 

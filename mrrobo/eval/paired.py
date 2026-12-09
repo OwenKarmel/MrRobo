@@ -32,7 +32,7 @@ async def _run_checkpoint(cfg: RunConfig, adapter: str | None, out: Path, all_ta
         await run.proxy.sampler.load_adapter(Path(adapter).name, adapter)
     server = asyncio.create_task(run._serve())
     await asyncio.sleep(2)
-    pool = WorkerPool(cfg, run.proxy_url, run.run_dir / "workers")
+    pool = WorkerPool(cfg, run.proxy_url, run.run_dir / "workers", on_restart=run.proxy.jobs.release_worker)
     rollout = asyncio.create_task(run.rollouts(groups, 1, f"final-{Path(adapter).name if adapter else 'base'}"))
     try:
         while not rollout.done():

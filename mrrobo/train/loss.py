@@ -37,6 +37,35 @@ def importance_sampling_loss(
     return loss, stats
 
 
+def cispo_loss(
+    logprobs: torch.Tensor,
+    sampler_logprobs: torch.Tensor,
+    advantages: torch.Tensor,
+    mask: torch.Tensor,
+    max_ratio: float,
+    normalizer: float,
+) -> tuple[torch.Tensor, dict[str, float]]:
+    """CISPO-style policy gradient: ``-sum_t sg(min(ratio_t, max_ratio)) * A_t * logp_t / normalizer``.
+
+    The clipped importance weight is a constant, so every sampled token keeps a gradient (PPO-style
+    clipping drops tokens whose ratio left the trust region). ``normalizer`` is the number of
+    sampled tokens in the whole step, so the loss is a per-token mean across episodes."""
+    mask = mask.to(logprobs.dtype)
+    log_ratio = (logprobs - sampler_logprobs.to(logprobs.dtype)) * mask
+    ratio = torch.exp(log_ratio)
+    weight = torch.clamp(ratio, max=max_ratio).detach()
+    loss = -(weight * advantages.to(logprobs.dtype) * logprobs * mask).sum() / max(normalizer, 1.0)
+    n = mask.sum().clamp(min=1)
+    with torch.no_grad():
+        stats = {
+            "tokens": float(n),
+            "mean_ratio": float((ratio * mask).sum() / n),
+            "clipped_frac": float(((ratio > max_ratio).to(logprobs.dtype) * mask).sum() / n),
+            "kl_sampler_learner": float(((torch.exp(-log_ratio) - 1 + log_ratio) * mask).sum() / n),
+        }
+    return loss, stats
+
+
 def sft_loss(logprobs: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     """Negative log-likelihood of the masked (sampled) tokens, for the supervised warm start."""
     mask = mask.to(logprobs.dtype)

@@ -12,7 +12,10 @@ Isaac imports are lazy, as in inspect-robots-isaacsim: constructing the embodime
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import itertools
+import json
 import logging
 import os
 import sys
@@ -27,6 +30,7 @@ from mrrobo.embodiments import geometry as geo
 from mrrobo.embodiments.grasp import footprint, sample_mesh_surface
 from mrrobo.embodiments.pick_place import Receptacle
 from mrrobo.embodiments.predicates import SubtaskTracker, WorldState
+from mrrobo.embodiments.progress import ProgressTracker
 from mrrobo.embodiments.scene_spec import ACTION_LABELS, SceneSpec
 
 logger = logging.getLogger(__name__)
@@ -59,6 +63,29 @@ def arena_root() -> Path:
     import isaaclab_arena
 
     return Path(isaaclab_arena.__file__).resolve().parent.parent
+
+
+LAYOUT_BLOCK = 25
+"""Consecutive seeds whose object layouts are solved together."""
+
+
+def layout_key(parts: Any) -> str:
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:12]
+
+
+def cached_layouts(name: str, solve: Any) -> list[dict[str, Any]]:
+    """The layouts saved as ``name``, or ``solve()``'s, saved. One process solves; others wait for it."""
+    root = Path(os.environ.get("MRROBO_LAYOUT_CACHE") or
+                Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mrrobo/layouts")
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / f"{name}.json"
+    with (root / f"{name}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not path.exists():
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(solve()))
+            tmp.rename(path)
+    return json.loads(path.read_text())
 
 
 def arena_argv(spec: SceneSpec) -> list[str]:
@@ -202,6 +229,7 @@ class ArenaEmbodiment:
         self._torch: Any | None = None
         self._amap: Any | None = None
         self._tracker = SubtaskTracker(self.spec)
+        self._progress = ProgressTracker(self.spec)
         self._step_id = 0
         self._env_step = 0
         self._start_quat_r: np.ndarray | None = None
@@ -222,10 +250,56 @@ class ArenaEmbodiment:
 
         self._torch = torch
 
+    view: dict[str, Any] | None = None
+    """Scene-camera randomization of the next episodes: ``{"mode": "random" | "held_out" | "nominal",
+    "seed": [ints]}``; None leaves the camera alone."""
+    prelude: Any = None
+    """``prelude(observation) -> [x, y, z, yaw, gripper] | None``: where the hand starts the episode
+    (it is driven there, over everything on the table, before step 0)."""
+    _nominal_view: Any = None
+
+    def _apply_view(self) -> None:
+        from mrrobo.embodiments.cameras import random_view
+
+        if self.view is None:
+            return
+        torch = self._torch
+        name = next(c.sensor for c in self.spec.cameras if c.name != "wrist")
+        sensor = self._scene().sensors[name]
+        if self._nominal_view is None or self._nominal_view[0] is not sensor:
+            pose = [torch.as_tensor(geo.to_np(getattr(v, "torch", v)).copy(), device=self.device)
+                    for v in (sensor.data.pos_w, sensor.data.quat_w_ros)]
+            self._nominal_view = (sensor, *pose)
+        if self.view["mode"] == "nominal":
+            sensor.set_world_poses(self._nominal_view[1], self._nominal_view[2], convention="ros")
+            return
+        root_pos, root_quat = self._root()
+        pts = random_view(np.random.default_rng(self.view["seed"]), self.view["mode"] == "held_out")
+        eye, target = (torch.as_tensor(root_pos + geo.quat_rotate(root_quat, p), dtype=torch.float32,
+                                       device=self.device).reshape(1, 3) for p in pts)
+        sensor.set_world_poses_from_view(eye, target)
+
+    def _drive_to(self, env: Any, target: np.ndarray) -> None:
+        """Up, across above everything on the table, down; then hold until the arm has arrived."""
+        target = np.clip(np.asarray(target, dtype=np.float64), self.spec.workspace_low, self.spec.workspace_high)
+        here = self._eef_state().astype(np.float64)
+        top = max([float(hi[2]) for _, _, hi in self._obstacles_r()] + [self._table_z])
+        safe = min(max(top + 0.06, here[2], target[2]), float(self.spec.workspace_high[2]))
+        for goal in ([here[0], here[1], safe, here[3], 0.0], [target[0], target[1], safe, target[3], 0.0], target):
+            goal = np.asarray(goal, dtype=np.float64)
+            start = here.copy()
+            n = int(np.ceil(max(np.linalg.norm(goal[:3] - start[:3]) / 0.03, abs(goal[3] - start[3]) / 0.12, 1)))
+            for i in range(n):
+                env.step(self._native_action(start + (goal - start) * (i + 1) / n))
+            here = goal
+        for _ in range(15):
+            env.step(self._native_action(here))
+
     def set_scene(self, spec: SceneSpec) -> None:
         """Switch to another task; the Arena env is rebuilt only if its definition changed."""
         self.spec = spec
         self._tracker = SubtaskTracker(spec)
+        self._progress = ProgressTracker(spec)
 
     def _ensure_env(self) -> Any:
         key = (self.spec.arena_env, self.spec.arena_args, self.spec.embodiment)
@@ -404,17 +478,20 @@ class ArenaEmbodiment:
         return geo.world_to_root(center, None, root_pos, root_quat)[0]
 
     def _world_state(self) -> WorldState:
-        tcp, _ = self._tcp_pose_r()
-        objects, speeds, dests, boxes = {}, {}, {}, {}
+        tcp, tcp_quat = self._tcp_pose_r()
+        objects, speeds, dests, boxes, points, poses = {}, {}, {}, {}, {}, {}
         for goal in self.spec.goals:
-            pos, _, speed = self._entity_pose_r(goal.object)
+            pos, quat, speed = self._entity_pose_r(goal.object)
             box = self._box_r(goal.object)
             objects[goal.object], speeds[goal.object] = (pos if box is None else box.center()), speed
+            poses[goal.object] = (pos, quat)
             if box is not None:
                 boxes[goal.object] = box
+                local = self._surface_points_local(goal.object)
+                points[goal.object] = pos + local @ geo.quat_to_matrix(quat).T
             if goal.destination is not None:
                 dests[goal.destination] = self._destination_pos_r(goal)
-        return WorldState(
+        state = WorldState(
             tcp=tcp,
             gripper_closed=self._gripper_closed,
             finger_opening=self._finger_opening(),
@@ -422,7 +499,49 @@ class ArenaEmbodiment:
             object_speeds=speeds,
             destinations=dests,
             object_boxes=boxes,
+            tcp_quat=tcp_quat,
+            object_points=points,
         )
+        self._log_state(state, poses)
+        return state
+
+    # A per-step log of the subtask tracker's inputs, so the grader can be re-run offline
+    # (``MRROBO_STATE_LOG=<dir>``): a header per episode with each goal object's local surface
+    # points, then one line per state with the hand, fingers, object poses and the latched flags.
+    def _start_state_log(self, seed: int) -> None:
+        if getattr(self, "_state_log", None) is not None:
+            self._state_log.close()
+        self._state_log = None
+        root = os.environ.get("MRROBO_STATE_LOG")
+        if not root:
+            return
+        import json
+        import time
+
+        Path(root).mkdir(parents=True, exist_ok=True)
+        path = Path(root) / f"{self.spec.task_name}-s{seed}-{time.strftime('%Y%m%d_%H%M%S')}-{os.getpid()}.jsonl"
+        self._state_log = path.open("w", buffering=1)  # line-buffered: a killed worker loses nothing
+        local = {g.object: self._surface_points_local(g.object) for g in self.spec.goals}
+        self._state_log.write(json.dumps({"kind": "header", "task": self.spec.task_name, "seed": seed,
+                                          "goals": [[g.object, g.destination] for g in self.spec.goals],
+                                          "lift_height": float(self.spec.lift_height), "dest_radius": float(self.spec.dest_radius),
+                                          "local_points": {k: None if v is None else np.round(v, 5).tolist()
+                                                           for k, v in local.items()}}) + "\n")
+
+    def _log_state(self, state: WorldState, poses: Mapping[str, tuple[np.ndarray, np.ndarray]]) -> None:
+        log = getattr(self, "_state_log", None)
+        if log is None:
+            return
+        import json
+
+        r = lambda a: np.round(np.asarray(a, dtype=np.float64), 5).tolist()  # noqa: E731
+        log.write(json.dumps({
+            "t": self._env_step, "tcp": r(state.tcp), "tcp_quat": r(state.tcp_quat),
+            "closed": bool(state.gripper_closed), "opening": round(float(state.finger_opening), 5),
+            "objects": {k: [r(p), r(q)] for k, (p, q) in poses.items()},
+            "speeds": {k: round(float(v), 4) for k, v in state.object_speeds.items()},
+            "dests": {k: r(v) for k, v in state.destinations.items()},
+            "flags": {k: bool(v) for k, v in self._tracker.flags.items()}}) + "\n")
 
     def _eef_state(self) -> np.ndarray:
         pos, quat = self._tcp_pose_r()
@@ -551,7 +670,26 @@ class ArenaEmbodiment:
             "finger_heading": self._finger_heading,
             "completion": completion,
             "sequential": sequential,
+            "cameras": self._camera_models(),
         }
+
+    def _camera_models(self) -> dict[str, Any]:
+        """Each agent camera as a :class:`~mrrobo.embodiments.projection.CameraModel` in the robot
+        frame, from the live sensor (intrinsics for the image the agent gets, pose at this step)."""
+        from mrrobo.embodiments.projection import CameraModel
+
+        def arr(value: Any) -> np.ndarray:
+            return geo.to_np(getattr(value, "torch", value))
+
+        sensors = self._scene().sensors
+        root_pos, root_quat = self._root()
+        out = {}
+        for cam in self.spec.cameras:
+            data = sensors[cam.sensor].data
+            pos_r, quat_r = geo.world_to_root(arr(data.pos_w)[0], arr(data.quat_w_ros)[0], root_pos, root_quat)
+            height, width = data.image_shape
+            out[cam.name] = CameraModel.from_pose(arr(data.intrinsic_matrices)[0], pos_r, quat_r, width, height)
+        return out
 
     def _observation(self, instruction: str | None) -> Any:
         from inspect_robots import Observation
@@ -589,6 +727,38 @@ class ArenaEmbodiment:
         state[4] = 1.0 if self._gripper_closed else 0.0
         return state
 
+    def _seed_layout(self, env: Any, seed: int) -> None:
+        """Make the next reset's object layout a function of ``seed``. Arena otherwise hands out the next
+        layout of an unseeded pool, so episodes with the same seed see unrelated layouts.
+
+        Seeds are solved ``LAYOUT_BLOCK`` at a time (a solve costs 7-30 s for one layout or for 25) and
+        kept on disk, so every process reads the same numbers."""
+        from isaaclab_arena.relations.placement_result import PlacementResult
+        from isaaclab_arena.relations.pooled_object_placer import EnvLayoutPool
+        from isaaclab_arena.relations.runtime.placement_events import get_placement_pool
+
+        pool = get_placement_pool(env)
+        if pool is None:
+            return
+        block, index = divmod(int(seed), LAYOUT_BLOCK)
+        assets = {a.name: a for a in pool.objects}
+
+        def solve() -> list[dict[str, Any]]:
+            pool._base_placement_seed, pool._num_seeded_solves = block, 0
+            pool._env_pools[0] = EnvLayoutPool([])
+            pool._solve_and_store(LAYOUT_BLOCK)
+            return [{"positions": {a.name: [float(v) for v in xyz] for a, xyz in r.positions.items()},
+                     "orientations": {a.name: float(yaw) for a, yaw in r.orientations.items()},
+                     "valid": bool(r.success)} for r in pool._env_pools[0].layouts]
+
+        key = [self.spec.arena_env, list(self.spec.arena_args), self.spec.embodiment, sorted(assets), LAYOUT_BLOCK]
+        row = cached_layouts(f"{self.spec.task_name}-{layout_key(key)}-{block}", solve)[index]
+        self._layout_template = getattr(self, "_layout_template", None) or pool._env_pools[0].layouts[0].validation_results
+        pool._env_pools[0] = EnvLayoutPool([PlacementResult(
+            validation_results=self._layout_template, final_loss=0.0, attempts=1,
+            positions={assets[n]: tuple(xyz) for n, xyz in row["positions"].items()},
+            orientations={assets[n]: yaw for n, yaw in row["orientations"].items()})])
+
     def _randomize(self, seed: int) -> None:
         """Seeded jitter of the goal objects' and distractors' planar pose."""
         if self.spec.object_xy_jitter == 0 and self.spec.object_yaw_jitter == 0:
@@ -612,14 +782,18 @@ class ArenaEmbodiment:
     def reset(self, scene: Any, *, seed: int | None = None) -> Any:
         env = self._ensure_env()
         seed = 0 if seed is None else int(seed)
+        # inspect-robots passes a seed derived from the episode's; the episode's own keeps blocks shared.
+        self._seed_layout(env, int((getattr(scene, "metadata", None) or {}).get("seed", seed)))
         env.reset(seed=seed)
         self._gripper_closed = False
         _, self._start_quat_r = self._tcp_pose_r()
         # The fingers slide along the hand's y axis.
         self._finger_heading = geo.heading(geo.quat_rotate(self._start_quat_r, np.array([0.0, 1.0, 0.0])))
         self._randomize(seed)
+        self._apply_view()
         self._settle(env)
         self._env_step = 0
+        self._start_state_log(seed)
         state = self._world_state()
         self._tracker.start(state)
         bottoms = [self._surface_points_r(g.object) for g in self.spec.goals]
@@ -632,6 +806,12 @@ class ArenaEmbodiment:
         resting = [lo[2] for _, lo, _ in self._obstacles_r()]
         if resting:
             self._table_z = float(np.median(resting))
+        if self.prelude is not None:
+            start = self.prelude(self._observation(scene.instruction))
+            if start is not None:
+                self._drive_to(env, start)
+        self._progress.any_order = not self._goal_completion()[1]
+        self._progress.start(self._world_state())
         return self._observation(scene.instruction)
 
     def _settle(self, env: Any) -> None:
@@ -658,7 +838,9 @@ class ArenaEmbodiment:
         )
         _, _, terminated, truncated, _ = env.step(self._native_action(target))
         self._env_step += 1
-        flags = self._tracker.update(self._world_state())
+        world = self._world_state()
+        flags = self._tracker.update(world)
+        progress = self._progress.update(world, self._tracker)
         success = self._success(terminated)
         arena_failure = bool(geo.to_np(terminated).reshape(-1)[0]) and not success
         return StepResult(
@@ -666,7 +848,7 @@ class ArenaEmbodiment:
             terminated=success or arena_failure,
             termination_reason="success" if success else ("arena_failure" if arena_failure else None),
             truncated=bool(geo.to_np(truncated).reshape(-1)[0]),
-            info={"success": success, "subtasks": flags},
+            info={"success": success, "subtasks": flags, "progress": progress},
         )
 
     def _success(self, terminated: Any) -> bool:

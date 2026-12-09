@@ -1,0 +1,67 @@
+# GRPO stage of configs/droid_oracle_grounded.yaml on Modal: the same GRPO settings as
+# configs/droid_sft_grpo_partial.yaml (reward v0: partial credit with the old grader, reward-spread keep, CISPO,
+# 20 steps x 8 groups x 8, the same schedule runs/droid-sft-grpo/schedule.json), starting from the
+# grounded-demonstration SFT adapter. Spare groups are queued up front (train.prestart_spares); the
+# top-up rule is unchanged. workers.per_gpu is set by the Modal launcher's GPU layout.
+#   mrrobo droid grpo configs/droid_oracle_grounded_partial.yaml
+name: droid-oracle-grounded/grpo-partial
+policy_backend: local
+tasks_dir: harbor/droid
+out_dir: runs
+seed: 0
+proxy_port: 8400
+model:
+  base_model: Qwen/Qwen3.5-4B
+  revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+  lora_rank: 32
+  lora_alpha: 32
+  init_adapter: runs/droid-oracle-grounded/sft/adapter   # written by `droid sft`; used by rates and grpo
+sampling:
+  temperature: 1.0
+  max_output_tokens: 256
+  enable_thinking: false
+  max_model_len: 32768
+  gpu_memory_utilization: 0.42
+  max_num_seqs: 16
+  max_images: 96              # full image history: 2 cameras x (up to 45 calls + the first observation)
+agent:
+  max_tool_calls: 15          # each task's own budget (15 per object, at most 45) applies
+  image_horizon: null         # full history: every turn's prompt extends the last, so the proxy's
+                              # token log is the whole episode (a horizon would truncate the log)
+  camera_px: 256
+workers:
+  per_gpu: {1: 6}             # GPU 0 (L40S) is left to vLLM and the learner; the simulators share GPU 1
+  learner_gpu: 0
+  episode_timeout_s: 3600
+reward:
+  mode: partial               # reward v1 with this code (the run itself used v0)
+  malformed_penalty: 0.05
+  tiebreak_weight: 0.1
+train:
+  learning_rate: 4.0e-5
+  steps: 20
+  groups_per_step: 8
+  group_size: 8
+  loss: cispo
+  cispo_max_ratio: 2.0
+  keep: reward_spread         # a group trains if its tries differ in reward
+  schedule: runs/droid-sft-grpo/schedule.json
+  min_kept_groups: 4
+  prestart_spares: true
+  stop_after_hours: null
+eval:
+  dev_every_steps: 0          # per-task success is measured by `droid rates` before and after
+demos:
+  seeds_per_task: 20
+  seed_start: 0
+sft:
+  epochs: 2
+  learning_rate: 1.0e-4
+  batch_episodes: 8
+  holdout_frac: 0.1
+plan:
+  rate_seeds_per_task: 8
+  rate_seed_offset: 10000
+  weight_floor: 0.03
+  seed_start: 100
+  spare_frac: 0.25

@@ -69,6 +69,14 @@ class JobQueue:
                     return job
         return self._pending.popleft()
 
+    async def cancel_pending(self, job_ids: list[str]) -> list[str]:
+        """Drop these jobs if no worker has taken them yet; returns the ids that were dropped."""
+        wanted = set(job_ids)
+        async with self._cv:
+            dropped = [j.job_id for j in self._pending if j.job_id in wanted]
+            self._pending = deque(j for j in self._pending if j.job_id not in wanted)
+        return dropped
+
     def complete(self, result: dict[str, Any]) -> None:
         job_id = result["job_id"]
         entry = self._inflight.pop(job_id, None)
@@ -80,6 +88,19 @@ class JobQueue:
             self._pending.appendleft(job)
             return
         self._results[job_id] = result
+
+    def release_worker(self, worker: str) -> int:
+        """Return a dead worker's in-flight jobs to the queue (as a retry); the count released."""
+        self._worker_task.pop(worker, None)
+        mine = [jid for jid, (_, w, _) in self._inflight.items() if w == worker]
+        for jid in mine:
+            job, _, _ = self._inflight.pop(jid)
+            if job.attempts < self.max_attempts:
+                job.episode_key = f"{job.episode_key}-r{job.attempts}"
+                self._pending.appendleft(job)
+            else:
+                self._results[jid] = {"job_id": jid, "status": "infra_error", "error": f"worker {worker} exited"}
+        return len(mine)
 
     def requeue_stale(self, timeout_s: float) -> int:
         """Return jobs whose worker went silent to the queue; the count requeued."""

@@ -138,6 +138,24 @@ class LocalVLLMSampler:
         )
 
 
+class TeacherOnlySampler:
+    """For demonstration collection: every turn comes from the teacher, so no model is loaded."""
+
+    adapter_name: str | None = None
+
+    async def sample(self, *args: Any, **kwargs: Any) -> SampleResult:
+        raise RuntimeError("no model is loaded: this proxy only records teacher demonstrations")
+
+    async def load_adapter(self, name: str, path: str) -> None:
+        raise RuntimeError("no model is loaded")
+
+    async def sleep(self) -> None:
+        pass
+
+    async def wake(self) -> None:
+        pass
+
+
 def make_sampler(cfg: Any, renderer: Any) -> Sampler:
     cfg.check_backend()
     return LocalVLLMSampler(
@@ -149,4 +167,5 @@ def make_sampler(cfg: Any, renderer: Any) -> Sampler:
         max_lora_rank=cfg.model.lora_rank,
         gpu_memory_utilization=cfg.sampling.gpu_memory_utilization,
         max_num_seqs=cfg.sampling.max_num_seqs,
+        max_images=cfg.sampling.max_images,
     )

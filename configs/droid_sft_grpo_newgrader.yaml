@@ -1,0 +1,69 @@
+# Reward v1. GRPO stage of configs/droid_sft_grpo.yaml with partial credit and the NEW grader (27bbec8), run on
+# Modal. Same as configs/droid_sft_grpo_partial.yaml (same SFT adapter, schedule, 20 x 8 x 8, keep
+# reward_spread) except the grader: reward 1 on success, else partial credit nearby 0.1 (the old loose
+# "grasp"), strict grasp +0.05 (object spans the finger pads, or carried 3 cm with the closed hand at
+# it), lift +0.1, transport +0.2, capped at 0.4. Lift/transport accept the loose or the held check,
+# so thin-feature pinches (bowl rim, pumpkin stem, coffee-pot knob) now count.
+#   mrrobo droid grpo configs/droid_sft_grpo_newgrader.yaml
+name: droid-sft-grpo/grpo-newgrader
+policy_backend: local
+tasks_dir: harbor/droid
+out_dir: runs
+seed: 0
+proxy_port: 8400
+model:
+  base_model: Qwen/Qwen3.5-4B
+  revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+  lora_rank: 32
+  lora_alpha: 32
+  init_adapter: runs/droid-sft-grpo/sft/adapter   # written by `droid sft`; used by rates and grpo
+sampling:
+  temperature: 1.0
+  max_output_tokens: 256
+  enable_thinking: false
+  max_model_len: 32768
+  gpu_memory_utilization: 0.42
+  max_num_seqs: 16
+  max_images: 96              # full image history: 2 cameras x (up to 45 calls + the first observation)
+agent:
+  max_tool_calls: 15          # each task's own budget (15 per object, at most 45) applies
+  image_horizon: null         # full history: every turn's prompt extends the last, so the proxy's
+                              # token log is the whole episode (a horizon would truncate the log)
+  camera_px: 256
+workers:
+  per_gpu: {1: 5}             # Modal L40S:2 (the only feasible layout measured; 1xL40S and 2xL4 OOM in
+                              # training): GPU 0 = vLLM + learner, sims on GPU 1. 6 sims peaked at 45.1 of
+                              # 46 GB and one hit CUDA OOM loading a scene (its jobs failed), so 5.
+  learner_gpu: 0
+  episode_timeout_s: 3600
+reward:
+  mode: partial               # reward v1: 1 on success, else partial credit (at most 0.4)
+  malformed_penalty: 0.05
+  tiebreak_weight: 0.1
+train:
+  learning_rate: 4.0e-5
+  steps: 20
+  groups_per_step: 8
+  group_size: 8
+  loss: cispo
+  cispo_max_ratio: 2.0
+  keep: reward_spread         # a group trains if its tries differ in reward
+  schedule: runs/droid-sft-grpo/schedule.json
+  min_kept_groups: 4
+  stop_after_hours: null    # Modal: resume across the 24 h function timeout instead
+eval:
+  dev_every_steps: 0          # per-task success is measured by `droid rates` before and after
+demos:
+  seeds_per_task: 20
+  seed_start: 0
+sft:
+  epochs: 2
+  learning_rate: 1.0e-4
+  batch_episodes: 8
+  holdout_frac: 0.1
+plan:
+  rate_seeds_per_task: 8
+  rate_seed_offset: 10000
+  weight_floor: 0.03
+  seed_start: 100
+  spare_frac: 0.25

@@ -74,6 +74,7 @@ services:
       - ${MRROBO_ISAAC_CACHE}/glcache:/root/.cache/nvidia/GLCache
       - ${MRROBO_ISAAC_CACHE}/computecache:/root/.nv/ComputeCache
       - ${MRROBO_ISAAC_CACHE}/ov-data:/root/.local/share/ov/data
+      - ${MRROBO_LAYOUT_CACHE:-${MRROBO_ISAAC_CACHE}/layouts}:/root/.cache/mrrobo/layouts
 """
 
 SOLVE_SH = """\
@@ -100,7 +101,7 @@ path = Path("/logs/agent/mrrobo/result.json")
 result = json.loads(path.read_text()) if path.exists() else {"status": "missing"}
 outcome = result.get("outcome") or {}
 rewards = {"reward": float(outcome.get("success") is True)}
-for key in ("partial_score", "grasp", "lift", "transport", "llm_calls", "malformed_calls"):
+for key in ("partial_score", "nearby", "grasp", "lift", "transport", "reach", "carry", "llm_calls", "malformed_calls"):
     if isinstance(outcome.get(key), (bool, int, float)):
         rewards[key] = float(outcome[key])
 Path("/logs/verifier/reward.json").write_text(json.dumps(rewards))

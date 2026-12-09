@@ -9,7 +9,10 @@ scores tool calls exactly as training does. Use with::
 
 Agent settings (``--ae``): MRROBO_SEED (default: the scene's first seed), MRROBO_TEMPERATURE (1.0),
 MRROBO_IMAGE_HORIZON (none), MRROBO_MAX_SPEED_FRAC (0.3), MRROBO_LLM_TIMEOUT_S (600) and
-MRROBO_RUN_NAME (prefix of the proxy episode key). The tool-call budget is the scene's.
+MRROBO_RUN_NAME (prefix of the proxy episode key). The tool-call budget is the scene's unless
+MRROBO_CALL_BUDGET is set; MRROBO_MIN_ENV_STEPS raises the step limit to go with it, and MRROBO_VIEW
+picks the scene camera (nominal, random, mixed or held_out; default nominal). Give a trained model the
+values from its run config's ``agent`` section (``call_budget``, ``min_env_steps``, ``view``).
 
 Harbor needs Python >= 3.12, the same as Isaac Sim 6.2's runtime, so this module can live in
 the same environment as the worker; it imports harbor only when Harbor loads it.
@@ -80,6 +83,13 @@ class MrroboAgent(BaseAgent):
             "max_speed_frac": float(self._setting("MRROBO_MAX_SPEED_FRAC", "0.3")),
             "timeout_s": float(self._setting("MRROBO_LLM_TIMEOUT_S", "600")),
         }
+        for name in ("call_budget", "min_env_steps"):
+            value = self._setting(f"MRROBO_{name.upper()}", "")
+            if value:
+                agent[name] = int(value)
+        view = self._setting("MRROBO_VIEW", "")
+        if view:
+            agent["view"] = view
         # One proxy episode per trial: the key must be unique across concurrent trials.
         key = f"harbor/{self._setting('MRROBO_RUN_NAME', 'run')}/{environment.environment_name}-{uuid.uuid4().hex[:8]}"
         seed_expr = shlex.quote(seed) if seed else "$(python -c \"import json;print(json.load(open('/task/environment/scene.json'))['seed_range'][0])\")"

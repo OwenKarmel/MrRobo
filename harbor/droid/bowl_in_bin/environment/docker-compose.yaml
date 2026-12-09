@@ -11,3 +11,4 @@ services:
       - ${MRROBO_ISAAC_CACHE}/glcache:/root/.cache/nvidia/GLCache
       - ${MRROBO_ISAAC_CACHE}/computecache:/root/.nv/ComputeCache
       - ${MRROBO_ISAAC_CACHE}/ov-data:/root/.local/share/ov/data
+      - ${MRROBO_LAYOUT_CACHE:-${MRROBO_ISAAC_CACHE}/layouts}:/root/.cache/mrrobo/layouts

@@ -36,6 +36,7 @@ def test_harborize_writes_a_harbor_task(agent_task, tmp_path):
     podman = harborize(agent_task, tmp_path / "podman" / "fruit", "mrrobo-worker:latest", rootless_podman=True)
     compose = (podman / "environment" / "docker-compose.yaml").read_text()
     assert "nvidia.com/gpu=${MRROBO_GPU" in compose and "network_mode: host" in compose
+    assert "/root/.cache/mrrobo/layouts" in compose  # the same object layouts as direct workers
 
 
 @pytest.mark.parametrize("outcome, expected", [
@@ -65,7 +66,7 @@ def test_agent_runs_the_worker_episode_with_configured_settings(monkeypatch):
     agent = MrroboAgent.__new__(MrroboAgent)
     agent.native_droid = False
     env = {"MRROBO_SEED": "0", "MRROBO_IMAGE_HORIZON": "6", "MRROBO_BASE_URL": "http://127.0.0.1:8400/v1",
-           "MRROBO_RUN_NAME": "qwen-base"}
+           "MRROBO_RUN_NAME": "qwen-base", "MRROBO_CALL_BUDGET": "50", "MRROBO_VIEW": "nominal"}
     monkeypatch.setattr(agent, "_get_env", env.get, raising=False)
     commands = []
 
@@ -84,6 +85,7 @@ def test_agent_runs_the_worker_episode_with_configured_settings(monkeypatch):
     assert argv[:3] == ["$PY", "-m", "mrrobo.harbor.episode"]
     opts = dict(zip(argv[3::2], argv[4::2]))
     assert opts["--base-url"] == "http://127.0.0.1:8400/v1" and opts["--out"] == EPISODE_DIR
-    assert json.loads(opts["--agent"]) == {"temperature": 1.0, "image_horizon": 6, "max_speed_frac": 0.3, "timeout_s": 600.0}
+    assert json.loads(opts["--agent"]) == {"temperature": 1.0, "image_horizon": 6, "max_speed_frac": 0.3, "timeout_s": 600.0,
+                                            "call_budget": 50, "view": "nominal"}
     assert opts["--episode-key"].startswith("harbor/qwen-base/banana_in_bowl-") and opts["--episode-key"].endswith("-s0")
     assert context.metadata["episode_exit_code"] == 0

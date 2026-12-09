@@ -1,5 +1,5 @@
 # GRPO stage of configs/droid_oracle_grounded.yaml on Modal: the same GRPO settings as
-# configs/droid_sft_grpo_partial.yaml (partial credit with the old grader, reward-spread keep, CISPO,
+# configs/droid_sft_grpo_partial.yaml (reward v0: partial credit with the old grader, reward-spread keep, CISPO,
 # 20 steps x 8 groups x 8, the same schedule runs/droid-sft-grpo/schedule.json), starting from the
 # grounded-demonstration SFT adapter. Spare groups are queued up front (train.prestart_spares); the
 # top-up rule is unchanged. workers.per_gpu is set by the Modal launcher's GPU layout.
@@ -34,7 +34,7 @@ workers:
   learner_gpu: 0
   episode_timeout_s: 3600
 reward:
-  mode: partial               # 1 on success, else partial credit (at most 0.4)
+  mode: partial               # reward v1 with this code (the run itself used v0)
   malformed_penalty: 0.05
   tiebreak_weight: 0.1
 train:

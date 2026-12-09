@@ -123,6 +123,19 @@ A seed fixes the object layout. Layouts are solved 25 seeds at a time and saved,
 
 `mrrobo droid demos | sft | rates | plan | grpo <config>` runs the pipeline in
 `mrrobo.train.droid_pipeline`: the scripted oracle demonstrates through the agent's own tool calls
-(`mrrobo.train.teacher`), SFT warm-starts the model, and GRPO continues from there. With
-`reward.mode: closer`, an unsolved attempt earns up to 0.5 for getting closer to the object, grasping,
-lifting and carrying it (`mrrobo.reward`).
+(`mrrobo.train.teacher`), SFT warm-starts the model, and GRPO continues from there.
+
+GRPO has used three rewards (`mrrobo.reward`). All give 1 for a success, minus a penalty per malformed
+tool call; they differ in what an unsolved attempt earns:
+
+| | `reward.mode` | unsolved attempt | cap | malformed call |
+|---|---|---|---|---|
+| **reward v0** | `partial`, before the strict grasp check (27bbec8) | grasp 0.1 (the loose check, now "nearby"), lift 0.1, transport 0.2 | 0.4 | -0.05 |
+| **reward v1** | `partial` | nearby 0.1, strict grasp 0.05, lift 0.1, transport 0.2 | 0.4 | -0.05 |
+| **reward v2** | `closer` | getting closer 0-0.1, nearby 0.05, grasp 0.05, lift 0.1, carrying closer 0-0.1, over the destination 0.1 | 0.5 | -0.02 |
+
+v1 split v0's loose grasp check into "nearby" and a strict grasp, and counts lifts of thin features
+such as a rim or stem. v2 adds graded credit: how close the gripper was when it last closed, and how
+close the lifted object was to its destination when let go. Results from before v1 load with their
+loose grasp as "nearby". The demonstration and SFT configs use `success_tiebreak`, which only labels
+episodes; it does not train anything.

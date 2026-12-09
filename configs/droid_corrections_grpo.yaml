@@ -1,4 +1,4 @@
-# GRPO after the correction SFT with credit for getting closer (reward mode closer), 50 calls a task.
+# GRPO after the correction SFT with credit for getting closer (reward v2, mode closer), 50 calls a task.
 #   mrrobo droid grpo configs/droid_corrections_grpo.yaml
 name: droid-corrections/grpo-closer
 policy_backend: local
@@ -33,7 +33,7 @@ workers:
   learner_gpu: 0
   episode_timeout_s: 3600
 reward:
-  mode: closer                # 1 on success, else up to 0.5: reach, nearby, grasp, lift, carry, transport
+  mode: closer                # reward v2: 1 on success, else up to 0.5: reach, nearby, grasp, lift, carry, transport
   malformed_penalty: 0.02
   tiebreak_weight: 0.1
 train:

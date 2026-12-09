@@ -11,6 +11,7 @@ import yaml
 
 PolicyBackend = Literal["local", "tinker"]
 RewardMode = Literal["partial", "closer", "binary", "success_tiebreak"]
+"""``partial`` is reward v1 (v0 before the strict grasp check), ``closer`` is reward v2 (README, Training)."""
 LossKind = Literal["importance_sampling", "cispo"]
 KeepRule = Literal["reward_spread", "success_spread"]
 

@@ -24,14 +24,15 @@ from typing import Any
 
 SUBTASKS = ("nearby", "grasp", "lift", "transport")
 PARTIAL_CREDIT = {"nearby": 0.1, "grasp": 0.05, "lift": 0.1, "transport": 0.2}
-"""``nearby`` is the loose check formerly called "grasp" (same 0.1); ``grasp`` is the strict test
+"""Reward v1 (``mode='partial'``; v0 was the same before the strict check, with the loose check as
+"grasp"). ``nearby`` is the loose check formerly called "grasp" (same 0.1); ``grasp`` is the strict test
 (the object between the finger pads; mrrobo.embodiments.predicates), worth 0.05 more, so the
 cumulative credit runs nearby 0.1 < grasp 0.15 < lift 0.2-0.25 < transport 0.4 (the cap)."""
 PARTIAL_CAP = 0.4
 """Near-miss credit is capped below a success."""
 
 CLOSER_CREDIT = {"reach": 0.1, "nearby": 0.05, "grasp": 0.05, "lift": 0.1, "carry": 0.1, "transport": 0.1}
-"""Reward mode ``closer``: ``reach`` and ``carry`` are graded 0-1 (mrrobo.embodiments.progress), the rest
+"""Reward v2, mode ``closer``: ``reach`` and ``carry`` are graded 0-1 (mrrobo.embodiments.progress), the rest
 are the subtask flags; 0.5 in all, below a success."""
 PROGRESS = ("reach", "carry")
 

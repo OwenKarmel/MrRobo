@@ -1,4 +1,4 @@
-# GRPO stage of configs/droid_sft_grpo.yaml with partial credit and the NEW grader (27bbec8), run on
+# Reward v1. GRPO stage of configs/droid_sft_grpo.yaml with partial credit and the NEW grader (27bbec8), run on
 # Modal. Same as configs/droid_sft_grpo_partial.yaml (same SFT adapter, schedule, 20 x 8 x 8, keep
 # reward_spread) except the grader: reward 1 on success, else partial credit nearby 0.1 (the old loose
 # "grasp"), strict grasp +0.05 (object spans the finger pads, or carried 3 cm with the closed hand at
@@ -37,7 +37,7 @@ workers:
   learner_gpu: 0
   episode_timeout_s: 3600
 reward:
-  mode: partial               # 1 on success, else partial credit (at most 0.4)
+  mode: partial               # reward v1: 1 on success, else partial credit (at most 0.4)
   malformed_penalty: 0.05
   tiebreak_weight: 0.1
 train:

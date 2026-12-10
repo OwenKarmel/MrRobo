@@ -25,6 +25,7 @@ from typing import Any
 
 from mrrobo.config import RunConfig, dump_config
 from mrrobo.embodiments.scene_spec import SceneSpec
+from mrrobo.paths import arena_python, worker_home
 from mrrobo.proxy.jobs import Job
 from mrrobo.reward import EpisodeOutcome, episode_reward
 from mrrobo.train.advantages import Scored, group_advantages
@@ -70,7 +71,9 @@ class WorkerPool:
             for i in range(count):
                 wid = f"g{gpu}w{i}"
                 env = {**os.environ, "CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": str(gpu)}
-                cmd = [cfg.workers.worker_python, "-m", "mrrobo.train.worker", "--proxy", proxy_url, "--worker-id", wid,
+                if worker_home():
+                    env["HOME"] = worker_home()
+                cmd = [cfg.workers.worker_python or arena_python(), "-m", "mrrobo.train.worker", "--proxy", proxy_url, "--worker-id", wid,
                        "--log-root", str(log_dir.parent / "eval_logs")]
                 self._spawn_args[wid] = (cmd, env, log_dir / f"{wid}.log")
                 self._spawn(wid)

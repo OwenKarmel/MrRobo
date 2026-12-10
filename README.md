@@ -142,21 +142,25 @@ episodes; it does not train anything.
 
 ## What lives outside the repository
 
-A checkout is not self-contained: training and Harbor runs use the following, found by absolute path.
-Moving the project to another directory or account means copying each of them and updating every
-place that names its path.
+Everything a run needs sits under one root directory (by default the one holding this checkout):
 
-| What | Used by | Where its path is set |
-|---|---|---|
-| Isaac Lab-Arena checkout (RoboLab tasks, OpenPI client) and its `.venv` | simulator workers, `gen-tasks`, `droid-rollout` | `workers.worker_python` (the default in `mrrobo/config.py` is a machine path; override it in the config), `$ARENA_ROOT`, else the installed `isaaclab_arena` package |
-| Base CPython 3.12 (uv-managed) | the repo's `.venv` (CLI) and `.venv-learner` (vLLM and trainer), and Arena's `.venv` | `home =` in each venv's `pyvenv.cfg`; venv scripts' shebangs and `.pth` files also hold absolute paths |
-| Hugging Face cache with the pinned Qwen3.5-4B revision | vLLM and the trainer (run offline) | `$HF_HOME`, with `HF_HUB_OFFLINE=1` |
-| Learner caches (vLLM, Triton, torch compile) and solved object layouts | learner; workers | `$XDG_CACHE_HOME`; layouts: `$MRROBO_LAYOUT_CACHE`, else `$XDG_CACHE_HOME/mrrobo/layouts` |
-| Isaac Sim user caches and Omniverse settings | direct simulator workers, which inherit the launching shell's environment | under `$HOME` (`.cache/ov`, `.local/share/ov`, `.nv`, `.nvidia-omniverse`); empty caches only slow the first start |
-| Rootless Podman with GPUs exposed through CDI, its image storage, and the built worker images | Harbor runs (`harbor run -p harbor/droid ...`) | the user's Podman configuration; images belong to the user who built them and are rebuilt, not copied, for another account |
-| Isaac Sim cache shared by Harbor trials | Harbor runs | `$MRROBO_ISAAC_CACHE` |
-| Run outputs: demonstrations, adapters, optimizer state, GRPO schedules | resuming and continuing runs | `out_dir` and the `init_adapter`, `manifests` and `schedule` paths in each config, relative to the working directory |
+```
+<root>/MrRobo              this repository, its worktrees, .venv (CLI) and .venv-learner (vLLM, trainer)
+<root>/MrRobo/.scratch     Hugging Face cache, learner caches, temporary files, the simulators' $HOME
+<root>/IsaacLab-Arena      Arena checkout (RoboLab tasks, OpenPI client) and its .venv, the workers' Python
+<root>/python              uv-managed CPython 3.12 that the three venvs are built on
+```
 
-After moving, check that no copied text file still names the old location
-(`grep -rlI <old path>` over the repo, its worktrees, the venvs and the Arena checkout), and that
-`<venv>/bin/python -c "import torch, vllm"` and the Arena venv's `python -c "import isaaclab_arena"` start.
+`source scripts/env.sh` exports the matching variables (`MRROBO_ROOT`, `ARENA_ROOT`, `HF_HOME`,
+`XDG_CACHE_HOME`, `TMPDIR`, `MRROBO_WORKER_HOME`, `MRROBO_ISAAC_CACHE`, `PYTHONPATH`); `mrrobo.paths`
+applies the same defaults in Python. Override any of them to put one piece elsewhere.
+`workers.worker_python` is only needed in a config to use a different simulator Python.
+
+Outside the root: Harbor runs need rootless Podman with GPUs exposed through CDI, and the worker images
+it builds belong to the user who built them (another account rebuilds them). Run outputs that configs
+name (`init_adapter`, `manifests`, `schedule`) are relative to the working directory.
+
+To move the root: copy it whole, then replace the old root path in the venvs' text files
+(`pyvenv.cfg`, `bin/` scripts, `.pth` files and editable-install finders), since venvs store absolute
+paths. Check with `grep -rlI <old root>` and by starting `.venv-learner/bin/python -c "import vllm"`
+and `IsaacLab-Arena/.venv/bin/python -c "import isaaclab_arena"`.

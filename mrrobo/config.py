@@ -208,7 +208,8 @@ class WorkersConfig:
     per_gpu: dict[int, int] = field(default_factory=lambda: {0: 3, 1: 2})
     learner_gpu: int = 1
     """GPU that hosts vLLM during rollouts and the trainer between them."""
-    worker_python: str = "/data/owen/IsaacLab-Arena/.venv/bin/python"
+    worker_python: str | None = None
+    """Simulator workers' Python; None: ``mrrobo.paths.arena_python()``, Arena's venv under the root."""
     worker_image_digest: str | None = None
     episode_timeout_s: float = 900.0
 

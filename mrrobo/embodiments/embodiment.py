@@ -56,12 +56,17 @@ EPISODE_LENGTH_S = 3600.0
 
 
 def arena_root() -> Path:
-    """Arena checkout: ``$ARENA_ROOT``, else the installed ``isaaclab_arena`` package's parent."""
+    """Arena checkout: ``$ARENA_ROOT``, else the installed ``isaaclab_arena`` package's parent, else
+    ``IsaacLab-Arena`` under the root (``mrrobo.paths``)."""
     root = os.environ.get("ARENA_ROOT")
     if root:
         return Path(root)
-    import isaaclab_arena
+    try:
+        import isaaclab_arena
+    except ImportError:
+        from mrrobo import paths
 
+        return paths.arena_root()
     return Path(isaaclab_arena.__file__).resolve().parent.parent
 
 

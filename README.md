@@ -10,7 +10,8 @@ installed.
 ## Status
 
 Partially implemented: native RoboLab DROID task catalog, 19 DROID tasks for LLM agents in Harbor,
-and SFT + GRPO training of a Qwen3.5-4B agent on them.
+and SFT + GRPO training of a Qwen3.5-4B agent on them. The same tasks for any agent harness (Claude Code,
+Codex, Gemini CLI, Kimi CLI) through `robotd`, which also drives the bimanual reBot rig (see the end).
 
 To be implemented: custom tasks (EHSBench).
 
@@ -139,3 +140,100 @@ such as a rim or stem. v2 adds graded credit: how close the gripper was when it 
 close the lifted object was to its destination when let go. Results from before v1 load with their
 loose grasp as "nearby". The demonstration and SFT configs use `success_tiebreak`, which only labels
 episodes; it does not train anything.
+
+## Agent harnesses without inspect-robots (robotd)
+
+`mrrobo.robotd` is a robot server that any agent harness can drive: Claude Code, Codex, Gemini
+CLI, Kimi CLI, or any MCP client. It is an alternative to inspect-robots' agent loop, which allows
+one `move_to` per model turn. An agent here can send as many commands per turn as it likes, from
+a batch, from several tool calls, or from scripts and tools it writes itself. The scene, success
+check and partial-credit terms are the ones the inspect-robots path uses.
+
+The server owns one robot and exposes a small low-level API, as a `robot` command, a Python client
+(`mrrobo.robotd.client`) and an MCP server (`robot-mcp`):
+
+| command | what it does |
+|---|---|
+| `info`, `state`, `look` | arms, workspace and frame; measured and commanded poses; camera images (PNG) |
+| `go` | smooth (minimum-jerk) motion of one or more arms to absolute poses; refuses poses outside the workspace or out of reach instead of approximating them |
+| `grip`, `joints`, `wait` | gripper 0..1, joint targets in degrees (arms that have them), hold still |
+| `run` | a list of commands in one request |
+| `done` | end the episode |
+
+Targets stream to the robot at the rate VLA policies run at on it: 15 Hz for the simulated DROID
+Franka (DROID's recording rate, which π0.5-DROID uses) and 30 Hz for the reBot arms (LeRobot's
+recording rate). Rotations are absolute: a pose names the same orientation whatever the arm did
+before. The episode budget is robot motion time (control steps), not model calls. In simulation
+the world waits while the model thinks.
+
+Backends (`python -m mrrobo.robotd serve --backend ...`):
+
+- `arena`: the DROID tasks in Isaac Lab-Arena (`ArenaEmbodiment`). One arm, `[x, y, z, yaw]`.
+- `rebot`: the bimanual reBot Arm B601-RS rig for EHSBench, through LeRobot. Arms `left` and
+  `right`, `[x, y, z, roll, pitch, yaw]` in one table frame, IK on Seeed's URDF. Fill in the values
+  marked MEASURE/CHECK in `configs/rebot_b601_rs_bimanual.yaml` first. Success cannot be detected
+  on hardware, so an operator records it.
+- `fake`: a CPU stand-in with a toy task, for checking a harness without a GPU.
+
+`python -m mrrobo.robotd.smoke --url <server>` checks a running server: a 3 cm move up and back
+and a gripper cycle on each arm. This is safe on the rig if the space above each gripper is clear.
+
+### Harbor tasks for agent harnesses
+
+`harbor/droid-agentic/` holds the 19 DROID tasks for agent harnesses, and `harbor/fake-agentic/`
+holds the stand-in's touch task (one arm, and bimanual) with a reference solution. Regenerate them
+after changing `mrrobo/robotd/client.py` or `mcp.py`:
+
+```sh
+python -m mrrobo.harbor.agentic_tasks droid harbor/droid harbor/droid-agentic
+python -m mrrobo.harbor.agentic_tasks fake harbor/fake-agentic [--arms bimanual --orientation rpy]
+```
+
+Each task runs two containers. `main` is the agent's: the client and the MCP server (registered in
+`task.toml`), with no simulator, scene file or solution. `robot` runs the server on the
+`mrrobo-worker` image, or on Python alone for the fake. The verifier asks the server for the
+outcome and reports `reward` (success), the partial-credit terms, `robot_seconds` and `commands`.
+Episode settings come from the host environment: `MRROBO_SEED` (default: the scene's first
+seed), `MRROBO_MAX_STEPS` (default 180 s of motion at 15 Hz) and `MRROBO_VIEW`. Rebuild
+`mrrobo-worker` after changing `mrrobo` so the image has `robotd`.
+
+Run each model through its own harness, on the same seeds and step budget:
+
+```sh
+export MRROBO_GPU=0 MRROBO_ISAAC_CACHE=$HOME/isaac-cache MRROBO_SEED=0
+H="harbor run -p harbor/droid-agentic -e podman --override-gpus 0 --cpus ignore --memory ignore -n 2 -k 1 -o runs/agentic/jobs"
+# Claude, with a Claude account login: run `claude setup-token` once and export the token it prints
+CLAUDE_CODE_OAUTH_TOKEN=... $H -a claude-code -m anthropic/claude-opus-5-5 --ae CLAUDE_FORCE_OAUTH=1 --job-name claude-s0
+# GPT models (Astra, Sol), with a ChatGPT account login: run `codex login` once
+CODEX_FORCE_AUTH_JSON=1 $H -a codex -m openai/<model> --job-name astra-s0
+# Gemini: API key, or GEMINI_FORCE_OAUTH=1 after logging in with gemini-cli
+GEMINI_API_KEY=... $H -a gemini-cli -m gemini/<model> --job-name gemini-s0
+# Open-weights vision models (e.g. Kimi K2.5) on an OpenAI-compatible server such as vLLM
+$H -a kimi-cli -m openai/<served model name> --base-url http://host.containers.internal:8000/v1 \
+   --api-key-name VLLM_API_KEY --job-name kimi-s0
+```
+
+Without a login, pass an API key: `ANTHROPIC_API_KEY` for Claude Code, `OPENAI_API_KEY` for Codex.
+`harbor agent auth <agent>` lists each agent's options. Only use open-weights models that accept
+images: the agent needs the camera images to see the scene. The fake tasks check the plumbing on
+the CPU: `harbor run -p harbor/fake-agentic -a oracle -e podman --cpus ignore --memory ignore`.
+
+### On the reBot rig
+
+The server runs on the machine wired to the arms. Agents reach it over the network, and the
+operator resets and judges each episode:
+
+```sh
+export MRROBO_ROBOTD_ADMIN_TOKEN=<secret>   # the operator's only; never give it to the agent
+python -m mrrobo.robotd serve --backend rebot --config configs/rebot_b601_rs_bimanual.yaml \
+    --task fold_towel --instruction "Fold the towel in half" --log runs/rig/fold_towel.jsonl
+python -m mrrobo.harbor.agentic_tasks real harbor/ehs-real/fold_towel \
+    --instruction "Fold the towel in half" --robot-url http://<rig>:7311
+harbor run -p harbor/ehs-real -a claude-code ... -n 1       # one trial at a time
+python -m mrrobo.robotd judge --url http://<rig>:7311 --success yes   # within 4 minutes of the end
+python -m mrrobo.robotd reset --url http://<rig>:7311 --seed 1        # after resetting the scene
+```
+
+The same task directories and agent commands work on the rig and in simulation; only the server's
+backend changes. Real tasks give the verifier 15 minutes, and it waits up to
+`MRROBO_JUDGE_TIMEOUT_S` (default 240 s) for the operator's verdict.

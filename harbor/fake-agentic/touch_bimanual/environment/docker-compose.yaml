@@ -1,0 +1,14 @@
+# CPU only. Episode settings come from the host environment: MRROBO_SEED, MRROBO_MAX_STEPS.
+services:
+  main:
+    environment:
+      MRROBO_ROBOT_URL: http://robot:7311
+    depends_on:
+      - robot
+  robot:
+    build:
+      context: ./robot
+    command: ["sh", "-c", "exec python -m mrrobo.robotd serve --backend fake --fake-arms bimanual --fake-orientation rpy --seed \"$$MRROBO_SEED\" --max-steps \"$$MRROBO_MAX_STEPS\" --port 7311 --log /tmp/episode.jsonl"]
+    environment:
+      MRROBO_SEED: ${MRROBO_SEED:-0}
+      MRROBO_MAX_STEPS: ${MRROBO_MAX_STEPS:-2700}

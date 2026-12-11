@@ -1,0 +1,62 @@
+{
+  "task_name": "droid-big_pumpkin_in_bin",
+  "instruction": "Put the bigger pumpkin in the bin",
+  "arena_env": "spec:isaaclab_arena_environments/robolab/tasks/big_pumpkin_in_bin.yaml",
+  "arena_args": [],
+  "goals": [
+    {
+      "object": "pumpkin_large",
+      "destination": "container_f24",
+      "destination_prim": null
+    }
+  ],
+  "success": "arena",
+  "scene": null,
+  "embodiment": "droid_abs_ik",
+  "cameras": [
+    {
+      "name": "external",
+      "sensor": "external_camera",
+      "px": 256
+    },
+    {
+      "name": "wrist",
+      "sensor": "wrist_camera",
+      "px": 256
+    }
+  ],
+  "max_tool_calls": 15,
+  "max_env_steps": 900,
+  "control_hz": 15.0,
+  "workspace_low": [
+    0.2,
+    -0.6,
+    0.0,
+    -3.1416,
+    0.0
+  ],
+  "workspace_high": [
+    0.85,
+    0.6,
+    0.6,
+    3.1416,
+    1.0
+  ],
+  "object_xy_jitter": 0.0,
+  "object_yaw_jitter": 0.0,
+  "distractors": [],
+  "dest_radius": 0.07,
+  "lift_height": 0.06,
+  "place_hold_steps": 10,
+  "seed_range": [
+    0,
+    1000
+  ],
+  "split": "train",
+  "level": 1,
+  "metadata": {
+    "family": "robolab_droid",
+    "composition": "atomic",
+    "source": "isaaclab_arena_environments/robolab/tasks/big_pumpkin_in_bin.yaml"
+  }
+}

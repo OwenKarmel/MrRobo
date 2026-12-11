@@ -36,6 +36,8 @@ dev = ["pytest", "scipy", "fastapi", "uvicorn", "jinja2", "transformers>=5.10", 
 
 [project.scripts]
 mrrobo = "mrrobo.cli:main"
+robot = "mrrobo.robotd.client:main"
+robot-mcp = "mrrobo.robotd.mcp:main"
 
 # inspect-robots discovers these without importing mrrobo first:
 #   inspect-robots run --task mrrobo -T task_dir=... --embodiment mrrobo_franka -E scene=...

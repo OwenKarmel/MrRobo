@@ -214,7 +214,10 @@ $H -a kimi-cli -m openai/<served model name> --base-url http://host.containers.i
 ```
 
 Without a login, pass an API key: `ANTHROPIC_API_KEY` for Claude Code, `OPENAI_API_KEY` for Codex.
-`harbor agent auth <agent>` lists each agent's options. Only use open-weights models that accept
+`harbor agent auth <agent>` lists each agent's options. The tasks' default bridge network cannot reach a model
+server on the host's loopback; for one, generate them with `--host-network` (the agent container
+joins the host network and the robot publishes its port on 127.0.0.1 only), and run each concurrent
+Harbor job with `-n 1` and its own `MRROBO_ROBOT_PORT`. Only use open-weights models that accept
 images: the agent needs the camera images to see the scene. The fake tasks check the plumbing on
 the CPU: `harbor run -p harbor/fake-agentic -a oracle -e podman --cpus ignore --memory ignore`.
 

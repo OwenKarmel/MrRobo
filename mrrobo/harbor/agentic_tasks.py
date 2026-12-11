@@ -272,6 +272,35 @@ PY
 """
 
 
+HOST_NETWORK_NOTE = """\
+# Host network: the agent's container shares the host's network, so it can reach a model server on
+# the host's loopback (e.g. vLLM at 127.0.0.1); the robot publishes its port on 127.0.0.1 only. Give
+# concurrent Harbor jobs different MRROBO_ROBOT_PORT values, and run each with -n 1.
+"""
+
+
+def _host_network(compose: str) -> str:
+    """Rewrite a two-service compose file so ``main`` uses the host network (see HOST_NETWORK_NOTE)."""
+    main = f"""  main:
+    environment:
+      MRROBO_ROBOT_URL: http://robot:{ROBOT_PORT}
+"""
+    assert compose.count(main) == 1
+    compose = compose.replace(main, f"""  main:
+    network_mode: host
+    environment:
+      MRROBO_ROBOT_URL: http://127.0.0.1:${{MRROBO_ROBOT_PORT:-{ROBOT_PORT}}}
+""")
+    build = """    build:
+      context: ./robot
+"""
+    assert compose.count(build) == 1
+    compose = compose.replace(build, build + f"""    ports:
+      - "127.0.0.1:${{MRROBO_ROBOT_PORT:-{ROBOT_PORT}}}:{ROBOT_PORT}"
+""")
+    return HOST_NETWORK_NOTE + compose
+
+
 def _write(path: Path, text: str, executable: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
@@ -292,7 +321,7 @@ def _common(dest: Path, instruction: str, budget: str, tags: list[str], robot_ur
     shutil.copy(REPO / "mrrobo/robotd/mcp.py", env / "robot_mcp.py")
 
 
-def droid_task(src: Path, dest: Path, image: str = "localhost/mrrobo-worker:latest") -> Path:
+def droid_task(src: Path, dest: Path, image: str = "localhost/mrrobo-worker:latest", host_network: bool = False) -> Path:
     """A simulated DROID task (an ``harbor/droid`` task or agent task directory) for agent harnesses."""
     scene = json.loads((src / "environment" / "scene.json").read_text())
     hz = float(scene["control_hz"])
@@ -303,12 +332,12 @@ def droid_task(src: Path, dest: Path, image: str = "localhost/mrrobo-worker:late
     _write(robot / "Dockerfile", SIM_DOCKERFILE.format(image=image))
     _write(robot / "serve.sh", SIM_SERVE.format(port=ROBOT_PORT), executable=True)
     shutil.copy(src / "environment" / "scene.json", robot / "scene.json")
-    _write(dest / "environment" / "docker-compose.yaml",
-           SIM_COMPOSE.format(port=ROBOT_PORT, seed=int(scene["seed_range"][0]), max_steps=max_steps))
+    compose = SIM_COMPOSE.format(port=ROBOT_PORT, seed=int(scene["seed_range"][0]), max_steps=max_steps)
+    _write(dest / "environment" / "docker-compose.yaml", _host_network(compose) if host_network else compose)
     return dest
 
 
-def fake_task(dest: Path, arms: str = "single", orientation: str = "yaw") -> Path:
+def fake_task(dest: Path, arms: str = "single", orientation: str = "yaw", host_network: bool = False) -> Path:
     """The CPU stand-in's touch task, with a reference solution: checks a harness without a GPU."""
     _common(dest, "Follow the task the robot reports in `robot info` (field \"instruction\").",
             "180 s of motion by default", ["robotd", "fake", "agentic"], f"http://robot:{ROBOT_PORT}", verifier_timeout=120.0)
@@ -317,7 +346,8 @@ def fake_task(dest: Path, arms: str = "single", orientation: str = "yaw") -> Pat
     src = robot / "src" / "mrrobo"
     _write(src / "__init__.py", "")
     shutil.copytree(REPO / "mrrobo/robotd", src / "robotd", ignore=shutil.ignore_patterns("__pycache__"))
-    _write(dest / "environment" / "docker-compose.yaml", FAKE_COMPOSE.format(port=ROBOT_PORT, arms=arms, orientation=orientation))
+    compose = FAKE_COMPOSE.format(port=ROBOT_PORT, arms=arms, orientation=orientation)
+    _write(dest / "environment" / "docker-compose.yaml", _host_network(compose) if host_network else compose)
     _write(dest / "solution" / "solve.sh", FAKE_SOLVE, executable=True)
     return dest
 
@@ -338,10 +368,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("dest", type=Path)
     p.add_argument("--names", nargs="*")
     p.add_argument("--image", default="localhost/mrrobo-worker:latest")
+    p.add_argument("--host-network", action="store_true", help="agent container on the host network (local model servers)")
     p = sub.add_parser("fake")
     p.add_argument("dest", type=Path)
     p.add_argument("--arms", choices=("single", "bimanual"), default="single")
     p.add_argument("--orientation", choices=("yaw", "rpy"), default="yaw")
+    p.add_argument("--host-network", action="store_true", help="agent container on the host network (local model servers)")
     p = sub.add_parser("real")
     p.add_argument("dest", type=Path)
     p.add_argument("--instruction", required=True)
@@ -352,9 +384,10 @@ def main(argv: list[str] | None = None) -> None:
         if args.names:
             tasks = [d for d in tasks if d.name in set(args.names)]
         for src in tasks:
-            print(droid_task(src, args.dest / src.name, args.image))
+            print(droid_task(src, args.dest / src.name, args.image, args.host_network))
     elif args.kind == "fake":
-        print(fake_task(args.dest / ("touch" if args.arms == "single" else "touch_bimanual"), args.arms, args.orientation))
+        print(fake_task(args.dest / ("touch" if args.arms == "single" else "touch_bimanual"), args.arms, args.orientation,
+                        args.host_network))
     else:
         print(real_task(args.dest, args.instruction, args.robot_url))
 

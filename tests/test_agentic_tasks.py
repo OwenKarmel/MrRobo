@@ -79,3 +79,12 @@ def test_committed_fake_tasks_carry_the_current_server():
         copy_root = task / "environment/robot/src/mrrobo/robotd"
         copy = {p.relative_to(copy_root): p.read_bytes() for p in copy_root.rglob("*.py")}
         assert copy == source, f"{task.name}: stale copy of mrrobo/robotd"
+
+
+def test_host_network_variant_publishes_the_robot_on_loopback_only(tmp_path):
+    for task in (droid_task(SRC, tmp_path / "droid", host_network=True), fake_task(tmp_path / "fake", host_network=True)):
+        compose = yaml.safe_load((task / "environment" / "docker-compose.yaml").read_text())
+        main, robot = compose["services"]["main"], compose["services"]["robot"]
+        assert main["network_mode"] == "host"
+        assert main["environment"]["MRROBO_ROBOT_URL"] == "http://127.0.0.1:${MRROBO_ROBOT_PORT:-7311}"
+        assert robot["ports"] == ["127.0.0.1:${MRROBO_ROBOT_PORT:-7311}:7311"]

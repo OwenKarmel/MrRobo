@@ -41,12 +41,14 @@ mrrobo = "mrrobo.cli:main"
 #   inspect-robots run --task mrrobo -T task_dir=... --embodiment mrrobo_franka -E scene=...
 [project.entry-points."inspect_robots.embodiments"]
 mrrobo_franka = "mrrobo.embodiments.embodiment:franka_embodiment"
+mrrobo_ehsbench = "mrrobo.embodiments.ehsbench:ehsbench_embodiment"
 
 [project.entry-points."inspect_robots.tasks"]
 mrrobo = "mrrobo.tasks.inspect_task:mrrobo_task"
 
 [project.entry-points."inspect_robots.policies"]
 mrrobo_oracle = "mrrobo.embodiments.oracle:oracle_policy"
+mrrobo_ehsbench_oracle = "mrrobo.embodiments.ehsbench_oracle:ehsbench_oracle_policy"
 
 [build-system]
 requires = ["setuptools>=77"]

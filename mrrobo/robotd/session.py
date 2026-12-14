@@ -1,7 +1,9 @@
 """One episode on one robot: the commands an agent sends, the step budget, the outcome and the log.
 
 Every command is a JSON object with an ``op``; :meth:`Session.handle` answers each with a JSON
-object that has ``ok`` and either the result or an ``error``. Commands run one at a time. A
+object that has ``ok`` and either the result or an ``error``. Commands run one at a time. With an
+``owner`` (:class:`~mrrobo.robotd.owner.OwnerThread`), every call that touches the robot runs on the
+owner's thread, whichever thread asked: Isaac Sim must be started and stepped on the main thread. A
 refused command (bad arguments, a pose outside the workspace or out of reach, a speed over the
 cap) does not move the robot.
 
@@ -28,6 +30,7 @@ from typing import Any
 import numpy as np
 
 from mrrobo.robotd import motion
+from mrrobo.robotd.owner import OwnerThread
 from mrrobo.robotd.png import encode_png
 from mrrobo.robotd.protocol import ArmSpec, ArmTarget, Backend
 
@@ -84,8 +87,10 @@ class Session:
         settle_s: float = 0.4,
         tolerance_m: float = 0.005,
         tolerance_rad: float = math.radians(2.0),
+        owner: OwnerThread | None = None,
     ) -> None:
         self.backend = backend
+        self.owner = owner
         self.info = backend.info
         self.seed = int(seed)
         self.max_steps = max_steps
@@ -115,6 +120,9 @@ class Session:
         self.ended_at: float | None = None
         self._rate: motion.Rate | None = None
         self._in_command = False
+
+    def _on_owner(self, fn, *args):  # noqa: ANN001, ANN202
+        return self.owner.call(fn, *args) if self.owner is not None else fn(*args)
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -149,6 +157,9 @@ class Session:
 
     def judge(self, success: bool, notes: str = "") -> None:
         """An operator's verdict, for backends that cannot detect success (hardware)."""
+        self._on_owner(self._judge, success, notes)
+
+    def _judge(self, success: bool, notes: str) -> None:
         with self.lock:
             self.judgement = {"success": bool(success), "notes": notes, "at": time.time()}
             self._log({"event": "judge", **self.judgement})
@@ -160,6 +171,9 @@ class Session:
             return {"ok": False, "error": "the robot is still starting"}
         if self.start_error:
             return {"ok": False, "error": f"the robot failed to start: {self.start_error}"}
+        return self._on_owner(self._handle, cmd)
+
+    def _handle(self, cmd: Mapping[str, Any]) -> dict[str, Any]:
         with self.lock:
             t0 = time.time()
             if not self._in_command:
@@ -188,6 +202,9 @@ class Session:
         """PNG bytes per camera (all of them by default). Does not move the robot."""
         if not self.ready.wait(timeout=3600) or self.start_error:
             raise CommandError("the robot is not running")
+        return self._on_owner(self._look, cameras)
+
+    def _look(self, cameras: Sequence[str] | None) -> dict[str, bytes]:
         with self.lock:
             names = list(cameras) if cameras else list(self.info.cameras)
             unknown = [n for n in names if n not in self.info.cameras]
@@ -457,6 +474,11 @@ class Session:
 
     def result(self) -> dict[str, Any]:
         """For the verifier: the outcome once the episode is over (``status: running`` before)."""
+        if not self.ready.is_set() or self.start_error:  # don't queue behind a reset that is still running
+            return {"status": "starting" if not self.ready.is_set() else "failed", "error": self.start_error}
+        return self._on_owner(self._result)
+
+    def _result(self) -> dict[str, Any]:
         with self.lock:
             if not self.over:
                 return {"status": "running" if self.ready.is_set() else "starting", "error": self.start_error}

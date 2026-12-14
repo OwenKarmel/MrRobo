@@ -30,8 +30,12 @@ TOKEN_ENV = "MRROBO_ROBOTD_ADMIN_TOKEN"
 
 def serve(args: argparse.Namespace) -> int:
     from mrrobo.robotd.backends import make_backend
+    from mrrobo.robotd.owner import OwnerThread
     from mrrobo.robotd.server import RobotServer
     from mrrobo.robotd.session import Session
+
+    # This (main) thread owns the robot: Isaac Sim must start and step here. HTTP runs on threads.
+    owner = OwnerThread()
 
     if args.backend == "arena":
         if not args.task_dir:
@@ -49,10 +53,12 @@ def serve(args: argparse.Namespace) -> int:
         task = args.task or "fake-touch"
 
     session = Session(backend, seed=args.seed, max_steps=args.max_steps, task=task, instruction=args.instruction or "",
-                      log_path=args.log, default_speed=args.default_speed)
+                      log_path=args.log, default_speed=args.default_speed, owner=owner)
     server = RobotServer(session, args.host, args.port, os.environ.get(TOKEN_ENV))
     logging.getLogger("mrrobo.robotd").info("robotd (%s) on %s:%d", args.backend, args.host, args.port)
-    server.start_episode()
+    server.start_episode()  # queued: the first thing the owner runs
+    http = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2}, name="robotd-http", daemon=True)
+    http.start()
     if args.ready_file:
         def write_ready() -> None:
             session.ready.wait()
@@ -61,15 +67,15 @@ def serve(args: argparse.Namespace) -> int:
 
         threading.Thread(target=write_ready, daemon=True).start()
 
-    def stop(*_: object) -> None:
-        raise KeyboardInterrupt
-
-    signal.signal(signal.SIGTERM, stop)
+    stopping = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stopping.set())  # finish the call in progress, then stop
     try:
-        server.serve_forever(poll_interval=0.2)
+        owner.serve(stopping)
     except KeyboardInterrupt:
         pass
     finally:
+        owner.close()
+        server.shutdown()
         server.server_close()
         session.end(session.end_reason or "server_stopped")
         try:

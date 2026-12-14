@@ -17,6 +17,10 @@ Verifier and operator endpoints::
 
 Admin endpoints need ``Authorization: Bearer <token>`` and are off unless the server was given a
 token. Keep the token out of the agent's environment.
+
+Requests are answered on the server's threads. When the session has an owner thread (``robotd
+serve`` makes the main thread the owner), resets and commands run there instead; see
+:mod:`mrrobo.robotd.owner`.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ import hmac
 import json
 import logging
 import threading
+from concurrent.futures import Future
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -44,11 +49,18 @@ class RobotServer(ThreadingHTTPServer):
         self.admin_token = admin_token or None
         super().__init__((host, port), _Handler)
 
-    def start_episode(self) -> threading.Thread:
-        """Reset the robot in the background; /health reports ready when it is done."""
-        thread = threading.Thread(target=self._start, name="robotd-reset", daemon=True)
-        thread.start()
-        return thread
+    def start_episode(self) -> Future[None]:
+        """Reset the robot without waiting; /health reports ready when it is done.
+
+        On the session's owner thread if it has one (queued, runs when the owner serves), else on a
+        thread of its own. The future completes when the reset has finished, failed or not.
+        """
+        owner = self.session.owner
+        if owner is not None:
+            return owner.submit(self._start)
+        future: Future[None] = Future()
+        threading.Thread(target=lambda: future.set_result(self._start()), name="robotd-reset", daemon=True).start()
+        return future
 
     def _start(self) -> None:
         try:
@@ -139,7 +151,7 @@ class _Handler(BaseHTTPRequestHandler):
                     session.seed = int(body.get("seed", session.seed))
                     session.ready.clear()
                     session.start_error = None
-                    self.server.start_episode().join()
+                    self.server.start_episode().result()
                     self._send(200, {"ok": session.start_error is None, "error": session.start_error, "seed": session.seed})
             elif path == "/admin/judge":
                 if self._admin():

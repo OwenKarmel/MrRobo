@@ -132,7 +132,7 @@ def test_operator_judgement_fills_in_an_undetectable_success():
 def server(tmp_path):
     session = Session(FakeBackend(), seed=5, log_path=tmp_path / "log.jsonl")
     srv = RobotServer(session, "127.0.0.1", 0, admin_token="secret")
-    srv.start_episode().join()
+    srv.start_episode().result()
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
     yield srv, f"http://127.0.0.1:{srv.server_address[1]}"
@@ -354,3 +354,124 @@ def test_arena_backend_scores_like_the_inspect_path(monkeypatch):
     assert out["episode"]["over"] and out["episode"]["reason"] == "success"
     outcome = session.result()["outcome"]
     assert outcome["success"] and outcome["grasp"] and outcome["lift"] and outcome["partial_score"] == 1.0
+
+
+# --------------------------------------------------------------------------- the owner thread
+
+
+class _ThreadCheckedFake(FakeBackend):
+    """Records which threads touched the robot (Isaac Sim must only be touched from the main thread)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.threads: set[int] = set()
+
+    def _mark(self) -> None:
+        self.threads.add(threading.get_ident())
+
+    def reset(self, seed):  # noqa: ANN001, ANN201
+        self._mark()
+        return super().reset(seed)
+
+    def state(self):  # noqa: ANN201
+        self._mark()
+        return super().state()
+
+    def step(self, targets):  # noqa: ANN001, ANN201
+        self._mark()
+        return super().step(targets)
+
+    def images(self):  # noqa: ANN201
+        self._mark()
+        return super().images()
+
+    def outcome(self):  # noqa: ANN201
+        self._mark()
+        return super().outcome()
+
+
+def test_every_robot_call_runs_on_the_owner_thread_whichever_thread_asks(tmp_path):
+    import urllib.request
+
+    from mrrobo.robotd.owner import OwnerThread
+
+    owner = OwnerThread()  # this test's thread plays the main thread of `robotd serve`
+    backend = _ThreadCheckedFake()
+    session = Session(backend, seed=3, owner=owner, log_path=tmp_path / "log.jsonl")
+    srv = RobotServer(session, "127.0.0.1", 0, admin_token="secret")
+    srv.start_episode()  # queued until the owner serves
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}"
+    stop, seen = threading.Event(), {}
+
+    def agent() -> None:
+        try:
+            robot = Robot(url)
+            seen["go"] = robot.go(x=0.5, z=0.25)["ok"]
+            seen["look"] = sorted(robot.look_png())
+            seen["running"] = robot.result()["status"]
+            req = urllib.request.Request(url + "/admin/reset", data=json.dumps({"seed": 4}).encode(), method="POST",
+                                         headers={"Authorization": "Bearer secret", "Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                seen["reset"] = json.loads(resp.read())
+            robot.done()
+            seen["ended"] = robot.result()["status"]
+        except Exception as exc:  # surfaced by the asserts below
+            seen["error"] = repr(exc)
+        finally:
+            stop.set()
+
+    threading.Thread(target=agent, daemon=True).start()
+    owner.serve(stop)
+    srv.shutdown()
+    srv.server_close()
+    owner.close()
+    assert "error" not in seen, seen["error"]
+    assert seen == {"go": True, "look": ["overhead", "side"], "running": "running",
+                    "reset": {"ok": True, "error": None, "seed": 4}, "ended": "ended"}
+    assert backend.threads == {threading.get_ident()}
+
+
+def test_owner_thread_runs_its_own_calls_directly_and_fails_queued_calls_on_close():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from mrrobo.robotd.owner import OwnerClosed, OwnerThread
+
+    owner = OwnerThread()
+    assert owner.call(lambda a, b: a + b, 2, 3) == 5  # on the owner: no queue, no deadlock
+    queued = owner.submit(lambda: "never")
+    with ThreadPoolExecutor(1) as pool:
+        with pytest.raises(RuntimeError, match="thread that created it"):
+            pool.submit(owner.serve, threading.Event()).result()
+    owner.close()
+    with pytest.raises(OwnerClosed):
+        queued.result(timeout=1)
+    with pytest.raises(OwnerClosed):
+        owner.submit(lambda: 1).result(timeout=1)
+
+
+def test_serve_runs_the_robot_on_the_main_thread_and_stops_cleanly_on_sigterm(tmp_path):
+    import signal
+    import socket
+    import time
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    ready, log = tmp_path / "ready.json", tmp_path / "episode.jsonl"
+    proc = subprocess.Popen([sys.executable, "-m", "mrrobo.robotd", "serve", "--backend", "fake", "--host", "127.0.0.1",
+                             "--port", str(port), "--ready-file", str(ready), "--log", str(log)],
+                            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        deadline = time.time() + 60
+        while not ready.exists():
+            assert proc.poll() is None and time.time() < deadline, proc.stdout.read() if proc.poll() is not None else "timeout"
+            time.sleep(0.1)
+        robot = Robot(f"http://127.0.0.1:{port}")
+        assert robot.go(z=0.2)["ok"]
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=20) == 0
+    finally:
+        proc.kill()
+    events = [json.loads(line) for line in log.read_text().splitlines()]
+    assert events[0]["event"] == "start" and events[-1] == {**events[-1], "event": "end", "reason": "server_stopped"}

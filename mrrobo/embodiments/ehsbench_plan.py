@@ -108,10 +108,16 @@ def hand_points(gap: float, step: float = 0.004) -> np.ndarray:
 
 def in_hand(points: np.ndarray, pos, rot, gap: float, margin: float = 0.003) -> int:
     """How many table-frame ``points`` are inside the hand at (pos, rot) with fingers at ``gap``."""
-    local = (points - pos) @ rot
+    # Keep the matrix product unchanged. Five boxes reuse the same axes.
+    # Compare contiguous coordinates to avoid allocating and reducing five
+    # N-by-3 masks. A point touching a face stays outside that box.
+    local = np.asfortranarray((points - pos) @ rot)
+    x, y, z = local.T
     inside = np.zeros(len(local), bool)
     for lo, hi in hand_boxes(gap):
-        inside |= np.all((local > np.subtract(lo, margin)) & (local < np.add(hi, margin)), axis=1)
+        a, b, c = np.subtract(lo, margin)
+        d, e, f = np.add(hi, margin)
+        inside |= (x > a) & (x < d) & (y > b) & (y < e) & (z > c) & (z < f)
     return int(inside.sum())
 
 
@@ -140,9 +146,17 @@ def vessel_radius(vessel: str, z: np.ndarray) -> np.ndarray:
     return r
 
 
+def _radius(xy):
+    """Two-component norm with the same products, addition and square root."""
+    if xy.dtype.kind != "f":
+        return np.linalg.norm(xy, axis=-1)
+    x, y = xy[..., 0], xy[..., 1]
+    return np.sqrt(x * x + y * y)
+
+
 def vessel_hits(points: np.ndarray, vessel: str, origin, margin: float = 0.0) -> int:
     rel = points - np.asarray(origin)
-    return int((np.linalg.norm(rel[:, :2], axis=1) < vessel_radius(vessel, rel[:, 2]) + margin).sum())
+    return int((_radius(rel[:, :2]) < vessel_radius(vessel, rel[:, 2]) + margin).sum())
 
 
 def rack_hits(points: np.ndarray, rack, margin: float = 0.002) -> int:
@@ -155,7 +169,7 @@ def rack_hits(points: np.ndarray, rack, margin: float = 0.002) -> int:
     inside = (np.abs(local[:, 0]) < geo.RACK_HALF_EXTENTS[0] + margin) & \
              (np.abs(local[:, 1]) < geo.RACK_HALF_EXTENTS[1] + margin)
     wells = geo.rack_wells(rack.xy, rack.yaw)
-    r = np.linalg.norm(low[:, None, :2] - wells[None], axis=2)
+    r = _radius(low[:, None, :2] - wells[None])
     wall = (np.abs(r - RACK_RING_RADIUS) < 0.001 + margin).any(axis=1)
     floor = low[:, 2] < geo.RACK_FLOOR + margin
     return int((inside & (wall | floor)).sum())

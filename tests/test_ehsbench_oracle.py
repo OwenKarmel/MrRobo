@@ -187,3 +187,27 @@ def test_every_seed_plans(task):
         plan = P.plan(policy._plan_input(), policy.iks)
         if plan.place is not None:   # carried without turning the vessel over in the hand
             assert plan.place.tilt == plan.grip.tilt and plan.place.height == plan.grip.height
+
+
+@pytest.mark.parametrize("dtype", (np.float32, np.float64))
+def test_hand_box_hits_include_overlaps_once_and_preserve_strict_faces(dtype):
+    rng = np.random.default_rng(507)
+    gap = .031
+    margin = .003
+    boxes = P.hand_boxes(gap)
+    faces = []
+    for lo, hi in boxes:
+        a = np.subtract(lo, margin).astype(dtype)
+        b = np.add(hi, margin).astype(dtype)
+        faces.extend([a, b, np.nextafter(a, np.inf), np.nextafter(b, -np.inf)])
+    points = np.vstack([rng.uniform(-.1, .1, size=(4096, 3)).astype(dtype), faces])
+    for rotation in (np.eye(3), Rotation.from_rotvec([.31, -.7, .9]).as_matrix()):
+        rot = rotation.astype(dtype)
+        pos = np.zeros(3, dtype=dtype)
+        local = (points - pos) @ rot
+        inside = np.zeros(len(points), bool)
+        for lo, hi in boxes:
+            inside |= np.all((local > np.subtract(lo, margin)) & (local < np.add(hi, margin)), axis=1)
+        assert P.in_hand(points, pos, rot, gap, margin) == inside.sum()
+    for xy in (points[:, :2], points[:300, :2].reshape(20, 15, 2)):
+        np.testing.assert_array_equal(P._radius(xy), np.linalg.norm(xy, axis=-1))

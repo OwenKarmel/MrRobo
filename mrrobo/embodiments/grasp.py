@@ -156,7 +156,9 @@ def plan_grasp(points: np.ndarray, max_opening: float = MAX_OPENING, *, grasp_de
 
 def footprint(points: np.ndarray) -> tuple[np.ndarray, float]:
     """Centre of the axis-aligned footprint (x, y) and the top z: where to release above a receptacle."""
-    pts = np.asarray(points, dtype=np.float64)
+    # Min and max scan the full sample set along each coordinate. Keep
+    # each column contiguous for NumPy's vectorized reduction.
+    pts = np.asarray(points, dtype=np.float64, order="F")
     lo, hi = pts.min(axis=0), pts.max(axis=0)
     return 0.5 * (lo[:2] + hi[:2]), float(hi[2])
 

@@ -22,7 +22,7 @@ import sys
 import tempfile
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -170,6 +170,14 @@ class _LazyPrivileged(Mapping[str, Any]):
         return len(self._snapshot())
 
 
+class _Surface(NamedTuple):
+    """Body-local mesh samples and bounds, valid for the lifetime of one scene."""
+
+    points: np.ndarray
+    lo: np.ndarray
+    hi: np.ndarray
+
+
 class ArenaEmbodiment:
     def __init__(
         self,
@@ -236,7 +244,7 @@ class ArenaEmbodiment:
         self._finger_heading = 0.0
         self._table_z = 0.0
         self._gripper_closed = False
-        self._local_points: dict[str, np.ndarray | None] = {}
+        self._surfaces: dict[str, _Surface | None] = {}
 
     # ------------------------------------------------------------------ Isaac bring-up
 
@@ -336,7 +344,7 @@ class ArenaEmbodiment:
         add_cameras(env_cfg, self.spec.cameras)
         env = builder.make_registered(env_cfg=env_cfg, env_kwargs=env_kwargs)
         self._env, self._env_key, self._amap = env, key, read_action_map(env)
-        self._local_points = {}
+        self._surfaces = {}
         return env
 
     # ------------------------------------------------------------------ state readout
@@ -372,13 +380,13 @@ class ArenaEmbodiment:
                 return candidate
         return prim
 
-    def _surface_points_local(self, name: str) -> np.ndarray | None:
+    def _surface_local(self, name: str) -> _Surface | None:
         """Surface samples of ``name``'s render meshes in its rigid-body frame (cached per env)."""
-        if name in self._local_points:
-            return self._local_points[name]
+        if name in self._surfaces:
+            return self._surfaces[name]
         from pxr import Usd, UsdGeom
 
-        points = None
+        surface = None
         try:
             body = self._entity_prim(name)
             cache = UsdGeom.XformCache(Usd.TimeCode.Default())
@@ -403,11 +411,16 @@ class ArenaEmbodiment:
                                              np.concatenate(indices), SURFACE_SAMPLES, np.random.default_rng(0),
                                              density=SURFACE_DENSITY, max_n=MAX_SURFACE_SAMPLES)
                 lo, hi = points.min(axis=0), points.max(axis=0)
+                surface = _Surface(points, lo, hi)
                 logger.info("%s: local bounds %s .. %s (size %s)", name, lo.round(4), hi.round(4), (hi - lo).round(4))
         except Exception:  # noqa: BLE001  (fall back to the origin-based plan, but say so)
             logger.exception("could not read the geometry of %s; using its origin", name)
-        self._local_points[name] = points
-        return points
+        self._surfaces[name] = surface
+        return surface
+
+    def _surface_points_local(self, name: str) -> np.ndarray | None:
+        surface = self._surface_local(name)
+        return surface.points if surface is not None else None
 
     def _surface_points_r(self, name: str) -> np.ndarray | None:
         local = self._surface_points_local(name)
@@ -415,13 +428,6 @@ class ArenaEmbodiment:
             return None
         pos, quat, _ = self._entity_pose_r(name)
         return pos + local @ geo.quat_to_matrix(quat).T
-
-    def _box_r(self, name: str) -> geo.Box | None:
-        local = self._surface_points_local(name)
-        if local is None:
-            return None
-        pos, quat, _ = self._entity_pose_r(name)
-        return geo.Box(pos, quat, local.min(axis=0), local.max(axis=0))
 
     def _root(self) -> tuple[np.ndarray, np.ndarray]:
         robot = self._scene()["robot"]
@@ -480,17 +486,24 @@ class ArenaEmbodiment:
     def _world_state(self) -> WorldState:
         tcp, tcp_quat = self._tcp_pose_r()
         objects, speeds, dests, boxes, points, poses = {}, {}, {}, {}, {}, {}
+        # Use the same live pose for the centre, oriented box and point cloud.
+        # A shared receptacle can move, so reuse it only within this snapshot.
+        destinations = {}
         for goal in self.spec.goals:
-            pos, quat, speed = self._entity_pose_r(goal.object)
-            box = self._box_r(goal.object)
-            objects[goal.object], speeds[goal.object] = (pos if box is None else box.center()), speed
-            poses[goal.object] = (pos, quat)
-            if box is not None:
-                boxes[goal.object] = box
-                local = self._surface_points_local(goal.object)
-                points[goal.object] = pos + local @ geo.quat_to_matrix(quat).T
+            obj = goal.object
+            pos, quat, speed = self._entity_pose_r(obj)
+            objects[obj], speeds[obj], poses[obj] = pos, speed, (pos, quat)
+            surface = self._surface_local(obj)
+            if surface is not None:
+                box = geo.Box(pos, quat, surface.lo.copy(), surface.hi.copy())
+                objects[obj] = box.center()
+                boxes[obj] = box
+                points[obj] = pos + surface.points @ geo.quat_to_matrix(quat).T
             if goal.destination is not None:
-                dests[goal.destination] = self._destination_pos_r(goal)
+                key = (goal.destination, goal.destination_prim)
+                if key not in destinations:
+                    destinations[key] = self._destination_pos_r(goal)
+                dests[goal.destination] = destinations[key]
         state = WorldState(
             tcp=tcp,
             gripper_closed=self._gripper_closed,

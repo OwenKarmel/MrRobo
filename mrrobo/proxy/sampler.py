@@ -174,6 +174,14 @@ class LocalVLLMSampler:
         self.adapter_name = name
         self._recovered_prefixes.clear()
 
+    def shutdown(self) -> None:
+        # Unregistering a large pinned host region and freeing engine
+        # resources can take longer than the default five-second grace period.
+        if self.offloading:
+            self.engine.shutdown(timeout=30.0)
+        else:
+            self.engine.shutdown()
+
     async def sleep(self) -> None:
         if self.offloading:
             # Prefixes depend on the active adapter, including Qwen's recurrent

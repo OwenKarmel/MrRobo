@@ -159,7 +159,7 @@ async def benchmark(args):
                         raise RuntimeError("Unexpected prefix reuse after switching adapters")
                     print("Cleared prefix caches and verified a new adapter request", flush=True)
     finally:
-        sampler.engine.shutdown()
+        sampler.shutdown()
 
 
 if __name__ == "__main__":

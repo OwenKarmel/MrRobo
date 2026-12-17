@@ -275,9 +275,9 @@ class RLRun:
             self._pool.stop()
             self._pool = None
         self._server.cancel()
-        engine = getattr(self.proxy.sampler, "engine", None)
-        if engine is not None:  # release the GPU memory vLLM holds
-            engine.shutdown()
+        shutdown = getattr(self.proxy.sampler, "shutdown", None)
+        if shutdown is not None:
+            shutdown()
 
     async def aclose(self) -> None:
         """Let outstanding long polls finish before closing the event loop."""

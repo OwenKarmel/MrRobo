@@ -7,6 +7,13 @@ package visible to workers. For a native solver set `ISAAC_ACCELERATOR_DIR`
 to the build for the worker GPU. Use a shared layout cache per Arena, asset
 and task revision. The example assumes GPU 0 for the policy and GPU 1 for Kit.
 
+The tested learner uses Python 3.12, vLLM 0.32.0+cu129, PyTorch 2.13.0+cu129,
+Triton 3.7.1, Transformers 5.19.0 and PEFT 0.22.0. The project's general
+`local` extra pins vLLM 0.34.0. Use the tested environment for these
+results. The table proposer uses internal V2 interfaces. After any version
+change, test the proposer and a full sampling, sleep and adapter reset
+cycle, then rescore the saved responses before training.
+
 ## Collect rollouts
 
 Each process owns one Kit instance. An eight-lane worker takes a full group
@@ -76,6 +83,10 @@ CPU connector. It lets the GPU and host caches match 64-token boundaries
 inside 576-token attention blocks. The interval must divide the installed
 runner's cache blocks. Use `--kv-prefix-tokens 0` on continuation to return to
 full blocks. Keep requests isolated by episode and adapter.
+Compare consecutive live turns as well as fixed prompts before selecting
+the interval. In a 32-lane DROID run the partial cache missed complete
+prefixes more often and reduced online throughput. Full blocks are the
+recommended starting point.
 
 Run `benchmarks/sampler_replay.py --cycle` with the same model, cache and
 draft settings to check the transition to training. A pending copy can keep

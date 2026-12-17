@@ -4,12 +4,24 @@ import asyncio
 import json
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from mrrobo.config import RunConfig, SamplingConfig, WorkersConfig
 from mrrobo.proxy.sampler import make_sampler
+
+
+@pytest.mark.parametrize("gib", [0, 32])
+def test_engine_exit_gives_pinned_region_time_to_unmap(monkeypatch, gib):
+    engine = SimpleNamespace(shutdown=Mock())
+    fake = SimpleNamespace(from_engine_args=lambda args: engine)
+    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(AsyncEngineArgs=dict))
+    monkeypatch.setitem(sys.modules, "vllm.v1.engine.async_llm", SimpleNamespace(AsyncLLM=fake))
+    cfg = RunConfig("test", sampling=SamplingConfig(kv_offload_gib=gib))
+    sampler = make_sampler(cfg, SimpleNamespace(image_pad_id=1, im_end_id=2))
+    sampler.shutdown()
+    engine.shutdown.assert_called_once_with(**({"timeout": 30.0} if gib else {}))
 
 
 @pytest.mark.parametrize("backend", ["table", "table_local"])

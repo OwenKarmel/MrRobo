@@ -265,6 +265,36 @@ the force test. Any change across the 0.01 N contact threshold still fails the
 check. `force_120hz` counts unique substep samples. Camera checks detect missing,
 blank or frozen streams and report pixel differences separately from motion.
 
+### Time one robot with the usual cameras
+
+Use a separate, fresh cache for this test. Choose one free GPU for both
+runs and use the matching accelerator package. These commands measure
+the regular Gym control path with the wrist and external cameras enabled.
+The `stock` replay mode selects that control path. The launcher determines
+which solver runs. No DROID policy, MPS pool or draft table is needed.
+
+```bash
+export MRROBO_LAYOUT_CACHE="$PWD/runs/single-layouts"
+tasks=(banana_in_bowl bowl_in_bin clamp_in_right_bin food_packing_1_cans)
+"$WORKER" benchmarks/droid_replay.py record --tasks "${tasks[@]}" --seeds 125 --out runs/single-input
+args=(stock --tasks "${tasks[@]}" --seeds 125 --width 1 --input runs/single-input --step-latency)
+"$WORKER" benchmarks/droid_replay.py "${args[@]}" --capture-construction --out runs/single-stock
+ISAAC_PHYSX_BACKEND=accelerated "$WORKER" -m isaac_sim_accelerator "$WORKER" \
+    -m isaac_sim_accelerator.lab benchmarks/droid_replay.py "${args[@]}" \
+    --replay-construction --out runs/single-fast
+"$LEARNER" benchmarks/compare_replays.py runs/single-stock runs/single-fast \
+    --out runs/single.jsonl --exact --force-atol 1e-5 --force-rtol 1e-6
+```
+
+Each `*.latency.json` records the individual step times, median, p95, p99,
+count within 66.67 ms and replay rate in Hz. The rate includes the trace
+reads between commands. Setup, reset and the operator's input, network and
+display path are excluded. For a precision check repeat both replays with
+`--substeps` in place of `--step-latency` and new output directories. Reuse
+the construction cache with `--replay-construction` on both sides.
+
+### Replay policy messages
+
 `policy_replay.py` accepts runs made with `grpo_rollouts.py --record-responses`
 and earlier scalar benchmarks with full wire logs. The optional recording
 writes the exact returned messages and usage in `responses.jsonl` alongside

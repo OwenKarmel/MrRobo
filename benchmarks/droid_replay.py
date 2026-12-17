@@ -299,7 +299,33 @@ def sample_substeps(sim, enabled):
         extra[f"substep_{key}"] = np.stack([s[key] for s in snapshots], axis=1)
 
 
-def replay(sim, spec, path, out, profile, tail, substeps=False):
+def save_latency(out, task, times, elapsed):
+    """Keep the step timer separate from synchronous post-step trace reads and image copies."""
+    if not times or elapsed <= 0 or not np.isfinite(times).all() or min(times) < 0:
+        raise ValueError("Expected a nonempty, finite step timing series")
+    median, p95, p99 = np.percentile(times, (50, 95, 99))
+    summary = {
+        "task": task,
+        "counts": len(times),
+        "step_ms": times,
+        "replay_s": elapsed,
+        "mean_ms": float(np.mean(times)),
+        "median_ms": float(median),
+        "p95_ms": float(p95),
+        "p99_ms": float(p99),
+        "max_ms": max(times),
+        "target_hz": 15,
+        "in_budget": sum(ms <= 1000 / 15 for ms in times),
+        "rate": len(times) / elapsed,
+        "realtime_ratio": len(times) / elapsed / 15,
+    }
+    with out.with_suffix(".latency.json").open("x") as f:
+        json.dump(summary, f, indent=2, allow_nan=False)
+        f.write("\n")
+    print(f"LATENCY {task} p50 {median:.2f} ms, p95 {p95:.2f} ms, replay {summary['rate']:.2f} Hz", flush=True)
+
+
+def replay(sim, spec, path, out, profile, tail, substeps=False, *, step_latency=False):
     trace = np.load(path, allow_pickle=False)
     seed, trial = int(trace["seed"]), int(trace["trial_seed"])
     scene = build_task(spec, [seed]).scenes[0]
@@ -317,6 +343,7 @@ def replay(sim, spec, path, out, profile, tail, substeps=False):
         # Report the exact terminal step even if success occurs during this extension.
         actions = np.concatenate((actions, np.repeat(actions[-1:], tail, axis=0)))
     active = set(range(width))
+    times = []
     t = time.perf_counter()
     profiling = False
     for step, action in enumerate(actions):
@@ -331,7 +358,12 @@ def replay(sim, spec, path, out, profile, tail, substeps=False):
             frames[step] = sim.frames
         # Replay in all lanes. Only compare up to each lane's first terminal step.
         with sample_substeps(sim, substeps) as extra:
-            results = sim.step(dict.fromkeys(range(width), action))
+            batch = dict.fromkeys(range(width), action)
+            if step_latency:
+                begin = time.perf_counter_ns()
+            results = sim.step(batch)
+            if step_latency:
+                times.append((time.perf_counter_ns() - begin) / 1e6)
         samples.append({**state(sim, list(results.values())), **extra})
         active.difference_update(i for i, r in results.items() if r.terminated or r.truncated)
         if not active:
@@ -356,6 +388,8 @@ def replay(sim, spec, path, out, profile, tail, substeps=False):
         render_s=sim.render_s,
         reset_s=sim.reset_s,
     )
+    if step_latency:
+        save_latency(out, spec.task_name, times, elapsed)
 
 
 def main():
@@ -370,6 +404,9 @@ def main():
     parser.add_argument("--compact-pairs", action="store_true")
     construction_args(parser)
     parser.add_argument("--substeps", action="store_true", help="read every 120 Hz physics state during replay")
+    parser.add_argument(
+        "--step-latency", action="store_true", help="time single-robot steps with normal Gym camera observations"
+    )
     parser.add_argument(
         "--profile",
         type=int,
@@ -396,6 +433,8 @@ def main():
         parser.error("Construction draw options require stock")
     if args.substeps and args.mode == "record":
         parser.error("--substeps applies to stock and rollout replays")
+    if args.step_latency and (args.mode != "stock" or args.width != 1 or args.substeps or args.profile):
+        parser.error("--step-latency requires stock --width 1 without --substeps or --profile")
     if args.tail < 0 or args.width < 1:
         parser.error("width must be positive and tail cannot be negative")
     root = Path("harbor/droid")
@@ -420,7 +459,10 @@ def main():
                 if args.mode == "record":
                     record(sim, spec, seed, out, args.view)
                 else:
-                    replay(sim, spec, args.input / name, out, args.profile, args.tail, args.substeps)
+                    replay(
+                        sim, spec, args.input / name, out, args.profile, args.tail, args.substeps,
+                        step_latency=args.step_latency,
+                    )
     except BaseException:
         # Some Kit releases exit directly from app.close(). Preserve the original failure in logs.
         import traceback

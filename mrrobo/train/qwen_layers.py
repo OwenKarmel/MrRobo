@@ -126,6 +126,53 @@ def _gate(X, W, A, Y, DY, DX, DA, rows, eps: tl.constexpr, backward: tl.constexp
 
 
 @triton.jit
+def _head_norm(X, W, Y, DY, DX, rows, stride: tl.constexpr, eps: tl.constexpr, backward: tl.constexpr):
+    # Queries share a projection with a gate. Keys are densely packed.
+    # Match PyTorch's 32-thread reduction of two groups of 128 floats.
+    i = tl.program_id(0) * 4 + tl.arange(0, 4)
+    j = tl.arange(0, 128)
+    valid = i[:, None] < rows
+    src = i[:, None] * stride + j[None, :]
+    dst = i[:, None] * 256 + j[None, :]
+    x0 = tl.load(X + src, valid, 0.).to(tl.float32)
+    x1 = tl.load(X + src + 128, valid, 0.).to(tl.float32)
+    w0 = 1.0 + tl.load(W + j).to(tl.float32)
+    w1 = 1.0 + tl.load(W + j + 128).to(tl.float32)
+    inv = tl.rsqrt(_sum128(x0 * x0 + x1 * x1) * (1.0 / 256) + eps)
+    if backward:
+        dy0 = tl.load(DY + dst, valid, 0.).to(tl.float32) * w0[None, :]
+        dy1 = tl.load(DY + dst + 128, valid, 0.).to(tl.float32) * w1[None, :]
+        dot = _sum128(x0 * dy0 + x1 * dy1)
+        r = ((dot * -0.5) * (inv * inv * inv)) * (1.0 / 256)
+        tl.store(DX + dst, dy0 * inv[:, None] + (x0 * 2.0) * r[:, None], valid)
+        tl.store(DX + dst + 128, dy1 * inv[:, None] + (x1 * 2.0) * r[:, None], valid)
+    else:
+        tl.store(Y + dst, (x0 * inv[:, None]) * w0[None, :], valid)
+        tl.store(Y + dst + 128, (x1 * inv[:, None]) * w1[None, :], valid)
+
+
+class _HeadNorm(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x, w, eps):
+        ctx.save_for_backward(x, w)
+        y = torch.empty_like(x, memory_format=torch.contiguous_format)
+        ctx.args = (x.numel() // 256, x.stride(-2), eps)
+        ctx.grid = (triton.cdiv(ctx.args[0], 4),)
+        _head_norm[ctx.grid](x, w, y, None, None, *ctx.args, False, num_warps=4, enable_fp_fusion=False)
+        return y
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, grad):
+        x, w = ctx.saved_tensors
+        dx = torch.empty_like(x, memory_format=torch.contiguous_format)
+        _head_norm[ctx.grid](
+            x, w, None, grad.contiguous(), dx, *ctx.args, True, num_warps=4, enable_fp_fusion=False
+        )
+        return dx, None, None
+
+
+@triton.jit
 def _reduce(partials):
     # PyTorch vectorizes contiguous groups of four and accumulates
     # twenty such groups per thread for hidden size 2560.
@@ -270,6 +317,13 @@ def norm_forward(module, gated):
             return original(*args, **kwargs)
         x = args[0]
         w = module.weight
+        if (
+            not gated and w.shape == (256,) and x.ndim == 4 and x.shape[0] == 1
+            and x.shape[-1] == 256 and 0 < x.shape[1] <= 32768
+            and (x.shape[2], x.stride(2)) in ((4, 256), (16, 512))
+            and x.stride(1) == x.shape[2] * x.stride(2) and x.stride(3) == 1 and _supported(x, w)
+        ):
+            return _HeadNorm.apply(x, w, module.eps)
         if (
             x.ndim > 0 and x.shape[-1] == width and x.is_contiguous()
             and 0 < x.numel() < 2**31 and w.shape == (width,) and _supported(x, w)

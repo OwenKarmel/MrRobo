@@ -61,6 +61,25 @@ def test_frozen_norms_and_gate(gated, length):
 
 
 @ada
+@pytest.mark.parametrize("length", [1, 256, 257, 8851, 21889])
+@pytest.mark.parametrize("heads,stride", [(4, 256), (16, 512)])
+def test_keys_and_strided_queries(heads, stride, length):
+    from transformers.models.qwen3_5 import modeling_qwen3_5 as q
+
+    from mrrobo.train.qwen_layers import norm_forward
+
+    gen = torch.Generator(device="cuda").manual_seed(65 + length)
+    layer = q.Qwen3_5RMSNorm(256, eps=1e-6).to("cuda", torch.bfloat16).requires_grad_(False)
+    layer.weight.normal_(std=0.3, generator=gen)
+    source = torch.randn((1, length, heads, stride), device="cuda", dtype=torch.bfloat16, generator=gen)
+    source[:, ::9, 0].zero_()
+    source[:, ::7, 1].mul_(0.001)
+    x = source[..., :256].requires_grad_()
+    grad = torch.randn((1, heads, length, 256), device="cuda", dtype=torch.bfloat16, generator=gen)
+    compare(layer, norm_forward(layer, False), (x,), grad.transpose(1, 2), "_HeadNorm")
+
+
+@ada
 @pytest.mark.parametrize("length", [1, 259, 4097, 21889])
 def test_mlp_keeps_bfloat_rounding_and_both_gradients(length):
     from torch.nn import functional as F

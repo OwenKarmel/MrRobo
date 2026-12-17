@@ -39,7 +39,8 @@ def frozen_qwen_layers(enabled, model):
             gated = type(layer) is qwen.Qwen3_5RMSNormGated
             if not gated and type(layer) is not qwen.Qwen3_5RMSNorm:
                 continue
-            if layer.weight.numel() == (128 if gated else 2560) and not layer.weight.requires_grad:
+            widths = (128,) if gated else (256, 2560)
+            if layer.weight.numel() in widths and not layer.weight.requires_grad:
                 layer.forward = norm_forward(layer, gated)
                 changed.append(layer)
         yield

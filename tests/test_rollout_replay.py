@@ -64,3 +64,18 @@ def test_compare_includes_final_grader_and_requires_complete_traces():
     del test["force_mug"]
     with pytest.raises(ValueError, match="sensor fields"):
         compare(ref, test)
+
+
+def test_force_tolerance_scales_with_force_and_never_masks_contact_flags():
+    ref, test = trace(), trace()
+    ref["force_mug"][1, 0, 0, 0] = 200.0
+    test["force_mug"][1, 0, 0, 0] = 200.00006
+    ref["force_mug"][2, 0, 0, 0] = 0.009999
+    test["force_mug"][2, 0, 0, 0] = 0.010001
+    assert compare(ref, test)[0]["force_outliers"] == 2
+    row = compare(ref, test, force_atol=1e-5, force_rtol=1e-6)[0]
+    assert row["force_outliers"] == 0 and row["contact_disagreements"] == 1
+    assert row["max_force_n"] == pytest.approx(6e-5)
+    assert row["cameras"] == {"rgb_cam": {"frames": 2, "mean_mae": 0.0}}
+    with pytest.raises(ValueError, match="tolerances"):
+        compare(ref, test, force_rtol=float("nan"))

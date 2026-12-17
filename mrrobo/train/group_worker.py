@@ -51,6 +51,15 @@ def run_group(sim, jobs, proxy, log_root):
         sim.render_s,
         time.perf_counter() - start,
     )
+    if sim._env is not None:
+        engine = getattr(sim._env.unwrapped.sim, "_ehsbench_accelerator", None)
+        if engine is not None:
+            counts = engine.counts()
+            prev = getattr(sim, "_old_solver_counts", None)
+            delta = {key: getattr(counts, key) - getattr(prev, key, 0)
+                     for key in ("fused", "graph_steps", "stock")}
+            logger.info("group=%s PhysX backend=%s steps=%s", jobs[0]["group_id"], engine.backend, delta)
+            sim._old_solver_counts = counts
     return results
 
 

@@ -49,7 +49,9 @@ def trace_fields(run):
     return fields
 
 
-def compare(reference, candidate):
+def compare(reference, candidate, *, force_atol=0.0, force_rtol=0.0):
+    if any(v < 0 or not np.isfinite(v) for v in (force_atol, force_rtol)):
+        raise ValueError("Force tolerances must be finite and nonnegative")
     ref, test = reference, candidate
     if trace_fields(ref) != trace_fields(test):
         raise ValueError("Recorded state or sensor fields differ")
@@ -92,10 +94,12 @@ def compare(reference, candidate):
             "max_joint_vel_rad_s": 0.0,
             "max_angle_rad": 0.0,
             "max_force_n": 0.0,
+            "force_outliers": 0,
             "contact_disagreements": 0,
             "progress_error": 0.0,
             "flag_disagreements": 0,
             "max_rgb_mae": 0.0,
+            "cameras": {},
         }
         if any(k.startswith("ang_") for k in ref):
             row["max_angular_vel_rad_s"] = 0.0
@@ -110,7 +114,9 @@ def compare(reference, candidate):
                     raise ValueError(f"Invalid images {k}")
                 if len(y) > 1 and np.all(y == y[0]) and not np.all(x == x[0]):
                     raise ValueError(f"Frozen camera {k}")
-                row["max_rgb_mae"] = max(row["max_rgb_mae"], float(np.abs(x.astype(float) - y).mean((1, 2, 3)).max()))
+                mae = np.abs(x.astype(np.float32) - y).mean((1, 2, 3), dtype=np.float64)
+                row["max_rgb_mae"] = max(row["max_rgb_mae"], float(mae.max()))
+                row["cameras"][k] = {"frames": len(mae), "mean_mae": float(mae.mean())}
                 continue
             if not k.startswith(("joint_", "pos_", "vel_", "ang_", "quat_", "force_", "subtasks_", "progress_")):
                 continue
@@ -147,8 +153,14 @@ def compare(reference, candidate):
                     "ang": "max_angular_vel_rad_s",
                 }[k.split("_")[0]]
                 if field == "max_force_n":
+                    # Atomic force accumulation varies across stock runs. Report
+                    # the raw maximum as well as per-sample tolerance failures.
+                    x, y = x.astype(np.float64), y.astype(np.float64)
+                    error = np.linalg.norm(x - y, axis=-1)
+                    magnitude = np.linalg.norm(x, axis=-1)
+                    row["force_outliers"] += int(np.sum(error > force_atol + force_rtol * magnitude))
                     row["contact_disagreements"] += int(
-                        np.sum((np.linalg.norm(x, axis=-1) > 0.01) != (np.linalg.norm(y, axis=-1) > 0.01))
+                        np.sum((magnitude > 0.01) != (np.linalg.norm(y, axis=-1) > 0.01))
                     )
             row[field] = max(row[field], float(error.max()))
         rows.append(row)
@@ -167,9 +179,13 @@ def main():
         default=0.0,
         help="absolute tolerance (N) for summation noise measured in stock repeats",
     )
+    parser.add_argument(
+        "--force-rtol",
+        type=float,
+        default=0.0,
+        help="relative tolerance multiplied by the stock force magnitude and added to --force-atol",
+    )
     args = parser.parse_args()
-    if not np.isfinite(args.force_atol) or args.force_atol < 0:
-        parser.error("--force-atol must be nonnegative and finite")
     rows = []
     paths = sorted(args.reference.glob("*.npz"))
     if not paths:
@@ -177,19 +193,24 @@ def main():
     for path in paths:
         ref = load(path)
         candidate = load(args.candidate / path.name)
-        for row in compare(ref, candidate):
+        for row in compare(ref, candidate, force_atol=args.force_atol, force_rtol=args.force_rtol):
             rows.append(dict(trace=path.stem, **row))
     args.out.write_text("".join(json.dumps(row, allow_nan=False) + "\n" for row in rows))
-    errors = ["step_delta"] + [k for k in rows[0] if k.startswith("max_") or k.endswith(("error", "disagreements"))]
+    errors = ["step_delta", "force_outliers"] + [
+        k for k in rows[0] if k.startswith("max_") or k.endswith(("error", "disagreements"))
+    ]
     mismatches = sum(r["reference_end"] != r["end"] for r in rows)
     print("lanes", len(rows), "different outcomes", mismatches)
     failed = bool(mismatches)
     for key in errors:
         values = np.abs([r[key] for r in rows])
         print(key, "median/p95/max", np.percentile(values, [50, 95, 100]))
-        tolerance = args.force_atol if key == "max_force_n" else 0.0
-        if key != "max_rgb_mae" and np.any(values > tolerance):
+        if key not in ("max_rgb_mae", "max_force_n") and np.any(values):
             failed = True
+    for name in sorted({name for row in rows for name in row["cameras"]}):
+        frames = [row["cameras"][name] for row in rows if name in row["cameras"]]
+        n = sum(f["frames"] for f in frames)
+        print(name, n, "frames, mean absolute pixel difference", sum(f["mean_mae"] * f["frames"] for f in frames) / n)
     if args.exact and failed:
         raise SystemExit(1)
 

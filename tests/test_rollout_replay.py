@@ -56,6 +56,16 @@ def test_compare_every_physics_tick_including_terminal_before_autoreset():
     assert row["max_joint_vel_rad_s"] == 2.5
     assert row["max_pos_m"] == 0.1
     assert row["max_force_n"] == 10 and row["contact_disagreements"] == 1
+    assert row["force_120hz"] == {
+        "samples": 32, "nonzero": 0, "different": 1, "outliers": 1,
+        "contacts_changed": 1, "sum_squared_n2": 100.0, "peak_n": 10.0,
+        "peak_after_rtol_n": 10.0,
+    }
+    test["end"][3] = 1
+    test["force_mug"][2, 0, 0, 0] = 11
+    early = compare(ref, test)[0]
+    assert early["force_outliers"] == 1 and early["max_force_n"] == 11
+    assert early["force_120hz"]["samples"] == 24 and early["force_120hz"]["outliers"] == 0
     test["substep_pos_mug"] = test["substep_pos_mug"][:, :, :7]
     with pytest.raises(ValueError, match="eight"):
         compare(ref, test)

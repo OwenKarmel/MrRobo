@@ -113,6 +113,14 @@ def compare(reference, candidate, *, force_atol=0.0, force_rtol=0.0):
             row["max_angular_vel_rad_s"] = 0.0
         if "substep_joint_pos" in ref:
             row["substeps"] = 8 * int(min(stop, n))
+            # The 15 Hz stream also includes the last substep of each action.
+            # Keep the strict check on both streams, but count each sensor
+            # reading only once when estimating the noise of a repeated solve.
+            row["force_120hz"] = {
+                "samples": 0, "nonzero": 0, "different": 0, "outliers": 0,
+                "contacts_changed": 0, "sum_squared_n2": 0.0, "peak_n": 0.0,
+                "peak_after_rtol_n": 0.0,
+            }
         for k in ref:
             if k.startswith("rgb_"):
                 mask = ref["frame_steps"] < stop
@@ -136,6 +144,7 @@ def compare(reference, candidate, *, force_atol=0.0, force_rtol=0.0):
             x, y = ref[k][:limit, j], test[k][:limit, i]
             if x.shape != y.shape or not np.all(np.isfinite(x)) or not np.all(np.isfinite(y)):
                 raise ValueError(f"Invalid trace {k}")
+            is_substep = k.startswith("substep_")
             k = k.removeprefix("substep_")
             if k.startswith("subtasks_"):
                 row["flag_disagreements"] += int(np.sum(x != y))
@@ -169,10 +178,22 @@ def compare(reference, candidate, *, force_atol=0.0, force_rtol=0.0):
                     x, y = x.astype(np.float64), y.astype(np.float64)
                     error = np.linalg.norm(x - y, axis=-1)
                     magnitude = np.linalg.norm(x, axis=-1)
-                    row["force_outliers"] += int(np.sum(error > force_atol + force_rtol * magnitude))
-                    row["contact_disagreements"] += int(
-                        np.sum((magnitude > 0.01) != (np.linalg.norm(y, axis=-1) > 0.01))
-                    )
+                    outliers = int(np.sum(error > force_atol + force_rtol * magnitude))
+                    changes = int(np.sum((magnitude > 0.01) != (np.linalg.norm(y, axis=-1) > 0.01)))
+                    row["force_outliers"] += outliers
+                    row["contact_disagreements"] += changes
+                    if is_substep:
+                        stats = row["force_120hz"]
+                        stats["samples"] += error.size
+                        stats["nonzero"] += int(np.count_nonzero(magnitude))
+                        stats["different"] += int(np.count_nonzero(error))
+                        stats["outliers"] += outliers
+                        stats["contacts_changed"] += changes
+                        stats["sum_squared_n2"] += float(np.sum(error**2))
+                        stats["peak_n"] = max(stats["peak_n"], float(error.max()))
+                        stats["peak_after_rtol_n"] = max(
+                            stats["peak_after_rtol_n"], float((error - force_rtol * magnitude).max())
+                        )
             row[field] = max(row[field], float(error.max()))
         rows.append(row)
     return rows
@@ -212,8 +233,14 @@ def main():
     ]
     mismatches = sum(r["reference_end"] != r["end"] for r in rows)
     print("lanes", len(rows), "different outcomes", mismatches)
-    if "substeps" in rows[0]:
+    if all("substeps" in row for row in rows):
         print("120 Hz lane substeps", sum(row["substeps"] for row in rows))
+        sensors = [row["force_120hz"] for row in rows]
+        samples = sum(s["samples"] for s in sensors)
+        if samples:
+            print("120 Hz contact vectors", samples, "outliers", sum(s["outliers"] for s in sensors),
+                  "RMS error (N)", np.sqrt(sum(s["sum_squared_n2"] for s in sensors) / samples),
+                  "peak (N)", max(s["peak_n"] for s in sensors))
     failed = bool(mismatches)
     for key in errors:
         values = np.abs([r[key] for r in rows])

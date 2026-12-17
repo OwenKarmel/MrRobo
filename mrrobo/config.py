@@ -47,11 +47,15 @@ class SamplingConfig:
     """Local JSONL file from benchmarks/build_draft_table.py for the table backend."""
     max_num_batched_tokens: int | None = None
     """Optional vLLM prefill and decode token budget per scheduler iteration."""
+    kv_offload_gib: int = 0
+    """Host storage for evicted vLLM prefix blocks in GiB. Zero keeps the cache on the GPU."""
     max_images: int = 40
     """vLLM's per-prompt image limit; with the full image history (``agent.image_horizon: null``) it
     must cover every observation's images over the task's whole tool-call budget."""
 
     def __post_init__(self):
+        if type(self.kv_offload_gib) is not int or self.kv_offload_gib < 0:
+            raise ValueError("sampling.kv_offload_gib must be a nonnegative integer")
         if type(self.prompt_lookup_tokens) is not int or self.prompt_lookup_tokens < 0:
             raise ValueError("sampling.prompt_lookup_tokens must be a nonnegative integer")
         if self.prompt_lookup_backend not in ("ngram", "ngram_gpu", "table"):

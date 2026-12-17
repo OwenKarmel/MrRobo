@@ -44,6 +44,7 @@ async def benchmark(args):
             "prompt_lookup_backend": args.lookup_backend,
             "prompt_lookup_table": args.table,
             "max_num_batched_tokens": args.batched_tokens,
+            "kv_offload_gib": args.host_kv,
             "max_num_seqs": args.seqs,
         }.items()
         if v is not None
@@ -117,6 +118,7 @@ if __name__ == "__main__":
     parser.add_argument("--lookup-backend", choices=["ngram", "ngram_gpu", "table"])
     parser.add_argument("--table")
     parser.add_argument("--batched-tokens", type=int)
+    parser.add_argument("--host-kv", type=int, help="GiB of host memory for evicted prefix blocks")
     parser.add_argument("--seqs", type=int)
     parser.add_argument("--size", type=int)
     parser.add_argument("--repeats", type=int, default=1)

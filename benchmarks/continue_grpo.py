@@ -122,6 +122,8 @@ def configure(args):
         sampling = replace(sampling, prompt_lookup_backend="ngram_gpu", prompt_lookup_table=None)
     if args.lookup is not None:
         sampling = replace(sampling, prompt_lookup_tokens=args.lookup)
+    if args.host_kv is not None:
+        sampling = replace(sampling, kv_offload_gib=args.host_kv)
     if args.port is not None:
         cfg = replace(cfg, proxy_port=args.port)
     if fresh:
@@ -143,6 +145,7 @@ def main():
     parser.add_argument("--port", type=int, help="local sampler proxy port")
     parser.add_argument("--longest-first", action=argparse.BooleanOptionalAction)
     parser.add_argument("--lookup", type=int, help="draft tokens per pass, zero disables")
+    parser.add_argument("--host-kv", type=int, help="GiB of host memory for evicted prefix blocks")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--table", type=Path, help="drafts from earlier training completions")
     group.add_argument("--ngram-gpu", action="store_true", help="switch back to GPU prompt lookup")

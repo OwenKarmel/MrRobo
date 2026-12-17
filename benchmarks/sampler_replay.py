@@ -59,6 +59,7 @@ async def benchmark(args):
             prompt_lookup_table=args.table,
             gpu_memory_utilization=args.memory,
             max_num_batched_tokens=args.batched_tokens,
+            kv_offload_gib=args.host_kv,
         ),
     )
     args.out.mkdir(parents=True, exist_ok=False)
@@ -140,6 +141,14 @@ async def benchmark(args):
                 print(json.dumps(result), flush=True)
                 with (args.out / "metrics.jsonl").open("a") as f:
                     print(json.dumps(result, allow_nan=False), file=f)
+                if args.cycle:
+                    await sampler.sleep()
+                    await sampler.wake()
+                    await sampler.load_adapter(f"after-{size}-{name}", str(adapter.resolve()))
+                    check = await sample(0, turns[-1], 0.0)
+                    if check["cached"]:
+                        raise RuntimeError("Unexpected prefix reuse after switching adapters")
+                    print("Cleared prefix caches and verified a new adapter request", flush=True)
     finally:
         sampler.engine.shutdown()
 
@@ -159,4 +168,6 @@ if __name__ == "__main__":
     parser.add_argument("--table")
     parser.add_argument("--memory", type=float, default=0.86)
     parser.add_argument("--batched-tokens", type=int)
+    parser.add_argument("--host-kv", type=int, default=0, help="GiB of host memory for evicted prefix blocks")
+    parser.add_argument("--cycle", action="store_true", help="test cache reset and adapter switch after each section")
     asyncio.run(benchmark(parser.parse_args()))

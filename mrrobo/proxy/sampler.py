@@ -83,6 +83,7 @@ class LocalVLLMSampler:
         prompt_lookup_backend: str = "ngram",
         prompt_lookup_table: str | None = None,
         max_num_batched_tokens: int | None = None,
+        kv_offload_gib: int = 0,
     ):
         from vllm import AsyncEngineArgs
         from vllm.v1.engine.async_llm import AsyncLLM
@@ -92,6 +93,9 @@ class LocalVLLMSampler:
             options["max_num_seqs"] = max_num_seqs
         if max_num_batched_tokens is not None:
             options["max_num_batched_tokens"] = max_num_batched_tokens
+        self.offloading = kv_offload_gib > 0
+        if self.offloading:
+            options.update(kv_offloading_size=kv_offload_gib, kv_offloading_backend="native")
         if prompt_lookup_tokens and prompt_lookup_backend == "table":
             from mrrobo.proxy.draft import check_table
 
@@ -142,7 +146,13 @@ class LocalVLLMSampler:
         self.adapter_name = name
 
     async def sleep(self) -> None:
-        await self.engine.reset_prefix_cache()
+        if self.offloading:
+            # Prefixes depend on the active adapter, including Qwen's recurrent
+            # states. Clear both stores while idle, before releasing the GPU.
+            if not await self.engine.reset_prefix_cache(reset_connector=True):
+                raise RuntimeError("Failed to clear the GPU and host prefix caches before training")
+        else:
+            await self.engine.reset_prefix_cache()
         await self.engine.sleep(level=1)
 
     async def wake(self) -> None:
@@ -221,6 +231,7 @@ def make_sampler(cfg: Any, renderer: Any) -> Sampler:
         prompt_lookup_backend=cfg.sampling.prompt_lookup_backend,
         prompt_lookup_table=cfg.sampling.prompt_lookup_table,
         max_num_batched_tokens=cfg.sampling.max_num_batched_tokens,
+        kv_offload_gib=cfg.sampling.kv_offload_gib,
         reuse_images=cfg.workers.rollout_lanes > 1,
         max_images=cfg.sampling.max_images,
     )

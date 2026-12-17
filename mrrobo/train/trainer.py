@@ -78,6 +78,7 @@ class LocalTrainer:
         device: str = "cuda",
         init_adapter: str | None = None,
         torch_delta_scan: bool = False,
+        fused_delta_inputs: bool = False,
         inplace_lora: bool = False,
         offload_activations: bool = False,
     ):
@@ -88,6 +89,7 @@ class LocalTrainer:
         self.torch = torch
         self.device = device
         self.torch_delta_scan = torch_delta_scan
+        self.fused_delta_inputs = fused_delta_inputs
         self.inplace_lora = inplace_lora
         self.offload_activations = offload_activations
         self.processor = AutoProcessor.from_pretrained(base_model, revision=revision)
@@ -171,7 +173,7 @@ class LocalTrainer:
         from mrrobo.train.delta_scan import use_torch_scan
         from mrrobo.train.memory import inplace_lora, offload_activations
 
-        with (use_torch_scan(self.torch_delta_scan, self.model),
+        with (use_torch_scan(self.torch_delta_scan, self.model, fused_inputs=self.fused_delta_inputs),
               inplace_lora(self.inplace_lora, self.model),
               offload_activations(self.offload_activations)):
             return self._accumulate(episodes, step_tokens, ratio_clip, loss_kind, cispo_max_ratio)
@@ -311,6 +313,7 @@ def make_trainer(cfg: Any, learning_rate: float | None = None, init_adapter: str
         max_grad_norm=cfg.train.max_grad_norm,
         gradient_checkpointing=cfg.train.gradient_checkpointing,
         torch_delta_scan=cfg.train.torch_delta_scan,
+        fused_delta_inputs=cfg.train.fused_delta_inputs,
         inplace_lora=cfg.train.inplace_lora,
         offload_activations=cfg.train.offload_activations,
         device="cuda",

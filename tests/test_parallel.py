@@ -30,6 +30,7 @@ def cpu_trainer():
     trainer.model.bias.data.fill_(-2)
     trainer.optimizer = torch.optim.SGD(trainer.model.parameters(), lr=0.5)
     trainer.torch_delta_scan = False
+    trainer.fused_delta_inputs = False
     trainer.inplace_lora = False
     trainer.offload_activations = False
 

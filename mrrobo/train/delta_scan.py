@@ -9,6 +9,7 @@ products and their gradients run in batches. The triangular solves remain in PyT
 from __future__ import annotations
 
 from contextlib import contextmanager
+from functools import partial
 
 import torch
 import torch.nn.functional as F
@@ -91,6 +92,7 @@ def torch_delta_scan(
     use_qk_l2norm_in_kernel=False,
     *,
     cu_seqlens=None,
+    fused_inputs=False,
     **kwargs,
 ):
     """Operate on a single unpadded sequence per batch element, as in LocalTrainer."""
@@ -99,17 +101,25 @@ def torch_delta_scan(
     if cu_seqlens is not None:
         raise ValueError("The torch delta scan does not support packed sequences")
     batch, length, heads, dim = value.shape
-    q, k, v, b, decay = (
-        x.transpose(1, 2).to(torch.float32, memory_format=torch.contiguous_format)
-        for x in (query, key, value, beta, g)
-    )
-    if use_qk_l2norm_in_kernel:
-        q, k = (l2norm(x, dim=-1, eps=1e-6) for x in (q, k))
-    q = q * (q.shape[-1] ** -0.5)
     padding = (-length) % chunk_size
-    q, k, v = (F.pad(x, (0, 0, 0, padding)) for x in (q, k, v))
-    b, decay = (F.pad(x, (0, padding)) for x in (b, decay))
-    kb, vb = k * b[..., None], v * b[..., None]
+    decay = F.pad(g.transpose(1, 2).to(torch.float32, memory_format=torch.contiguous_format), (0, padding))
+    if fused_inputs:
+        from mrrobo.train.delta_inputs import prepare
+
+        if not use_qk_l2norm_in_kernel or chunk_size != 64:
+            raise ValueError("Fused inputs require normalized queries and keys and 64-token chunks")
+        q, k, kb, vb = prepare(query, key, value, beta)
+    else:
+        q, k, v, b = (
+            x.transpose(1, 2).to(torch.float32, memory_format=torch.contiguous_format)
+            for x in (query, key, value, beta)
+        )
+        if use_qk_l2norm_in_kernel:
+            q, k = (l2norm(x, dim=-1, eps=1e-6) for x in (q, k))
+        q = q * (q.shape[-1] ** -0.5)
+        q, k, v = (F.pad(x, (0, 0, 0, padding)) for x in (q, k, v))
+        b = F.pad(b, (0, padding))
+        kb, vb = k * b[..., None], v * b[..., None]
     q, k, kb, vb = (x.reshape(*x.shape[:2], -1, chunk_size, x.shape[-1]) for x in (q, k, kb, vb))
     cumulative = decay.reshape(batch, heads, -1, chunk_size).cumsum(-1)
     upper = torch.ones(chunk_size, chunk_size, device=q.device, dtype=torch.bool).triu(1)
@@ -130,13 +140,15 @@ def torch_delta_scan(
 
 
 @contextmanager
-def use_torch_scan(enabled, model):
+def use_torch_scan(enabled, model, *, fused_inputs=False):
     """Scope the Transformers function override to the synchronous accumulation phase.
 
     Activation checkpointing recomputes layers during backward. Both passes need
     the same implementation. The sampler runs in its own process and is asleep.
     """
     if not enabled:
+        if fused_inputs:
+            raise ValueError("train.fused_delta_inputs requires train.torch_delta_scan")
         yield
         return
     from transformers.models.qwen3_5 import modeling_qwen3_5
@@ -144,7 +156,9 @@ def use_torch_scan(enabled, model):
     if model.config.model_type != "qwen3_5":
         raise ValueError("train.torch_delta_scan requires Qwen3.5")
     original = modeling_qwen3_5.torch_chunk_gated_delta_rule
-    modeling_qwen3_5.torch_chunk_gated_delta_rule = torch_delta_scan
+    modeling_qwen3_5.torch_chunk_gated_delta_rule = (
+        partial(torch_delta_scan, fused_inputs=True) if fused_inputs else torch_delta_scan
+    )
     try:
         yield
     finally:

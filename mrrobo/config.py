@@ -109,6 +109,8 @@ class TrainConfig:
     gradient_checkpointing: bool = True
     torch_delta_scan: bool = False
     """Qwen3.5 training only. Use FP32 chunk math with linear-memory autograd for the scan."""
+    fused_delta_inputs: bool = False
+    """Prepare the normalized inputs of torch_delta_scan with Triton on Qwen3.5-4B CUDA BF16 episodes."""
     inplace_lora: bool = False
     """Add a unit-scale FP32 LoRA branch directly to a fresh BF16 projection during GRPO."""
     offload_activations: bool = False
@@ -144,6 +146,10 @@ class TrainConfig:
     restored automatically. Schedule rows, episode tags and adapter names follow the step index."""
     start_spares_used: int = 0
     """Resume with a schedule: spare rows the stopped run already used (its last ``spares_used``)."""
+
+    def __post_init__(self):
+        if self.fused_delta_inputs and not self.torch_delta_scan:
+            raise ValueError("train.fused_delta_inputs requires train.torch_delta_scan")
 
 
 @dataclass(frozen=True)

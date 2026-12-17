@@ -44,6 +44,14 @@ workers. Once rollouts drain it uses both GPUs to accumulate gradients. The
 primary clips once after summing both gradients with one global loss denominator.
 Allow host memory for KV offload, activations and the model during phase changes.
 
+On the 4B CUDA learner, pass `--fused-delta-inputs` to `continue_grpo.py` to
+combine the FP32 normalization, padding and beta products in one Triton
+kernel. This requires a single BF16 sequence of up to 32,768 tokens with 32
+value heads of width 128. Run `python -m pytest tests/test_delta_inputs.py`
+on the intended GPU before using it. The tests compare the complete scan,
+final state and gradients at zero tolerance. `--no-fused-delta-inputs`
+keeps the PyTorch input operations for comparison.
+
 ```sh
 run="$PWD/runs/continuation"
 cfg=$("$LEARNER" benchmarks/continue_grpo.py "$run" --init-adapter "$ADAPTER" \

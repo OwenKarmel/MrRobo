@@ -128,7 +128,10 @@ def configure(args):
         cfg = replace(cfg, proxy_port=args.port)
     if fresh:
         initialize_plan(cfg)
-    cfg = replace(cfg, workers=workers, sampling=sampling, train=replace(cfg.train, steps=args.until))
+    train = replace(cfg.train, steps=args.until)
+    if args.fused_delta_inputs is not None:
+        train = replace(train, fused_delta_inputs=args.fused_delta_inputs)
+    cfg = replace(cfg, workers=workers, sampling=sampling, train=train)
     out = root / f"continue-{start + 1:03d}-{args.until:03d}.yaml"
     with out.open("x") as f:
         f.write(dump_config(cfg))
@@ -144,6 +147,7 @@ def main():
     parser.add_argument("--workers", type=int, help="Isaac processes on GPU 1")
     parser.add_argument("--port", type=int, help="local sampler proxy port")
     parser.add_argument("--longest-first", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--fused-delta-inputs", action=argparse.BooleanOptionalAction)
     parser.add_argument("--lookup", type=int, help="draft tokens per pass, zero disables")
     parser.add_argument("--host-kv", type=int, help="GiB of host memory for evicted prefix blocks")
     group = parser.add_mutually_exclusive_group()

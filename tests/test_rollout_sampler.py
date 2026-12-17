@@ -1,6 +1,7 @@
 """Exercise the rollout configuration without importing a CUDA backend."""
 
 import asyncio
+import json
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -9,6 +10,23 @@ import pytest
 
 from mrrobo.config import RunConfig, SamplingConfig, WorkersConfig
 from mrrobo.proxy.sampler import make_sampler
+
+
+def test_table_uses_the_v2_gpu_verifier(monkeypatch, tmp_path):
+    fake = SimpleNamespace(from_engine_args=lambda args: args)
+    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(AsyncEngineArgs=dict))
+    monkeypatch.setitem(sys.modules, "vllm.v1.engine.async_llm", SimpleNamespace(AsyncLLM=fake))
+    path = tmp_path / "table.jsonl"
+    cfg = RunConfig("test", sampling=SamplingConfig(
+        prompt_lookup_tokens=10, prompt_lookup_backend="table", prompt_lookup_table=str(path)
+    ))
+    path.write_text(json.dumps({"model": cfg.model.base_model, "revision": cfg.model.revision}))
+    sampler = make_sampler(cfg, SimpleNamespace(image_pad_id=1, im_end_id=2))
+    assert sampler.engine["worker_cls"] == "mrrobo.proxy.draft_worker.DraftWorker"
+    assert sampler.engine["additional_config"]["mrrobo_lookup_table"] == str(path)
+    assert sampler.engine["speculative_config"] == {
+        "method": "ngram_gpu", "num_speculative_tokens": 10, "prompt_lookup_min": 2, "prompt_lookup_max": 8,
+    }
 
 
 @pytest.mark.parametrize("tokens", [-1, True, 1.5])

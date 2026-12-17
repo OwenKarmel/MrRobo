@@ -1,4 +1,4 @@
-"""Deterministic tool-call drafts for vLLM's custom proposer interface.
+"""CPU reference and preprocessing for deterministic tool-call drafts.
 
 Only the verifier's sampled token IDs and log probabilities reach the GRPO
 episode store. A draft hit never causes the proxy to replay a cached answer.

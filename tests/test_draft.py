@@ -58,3 +58,34 @@ def test_reject_damaged_or_mismatched_tables(tmp_path, entries):
 def test_table_needs_a_path():
     with pytest.raises(ValueError, match="prompt_lookup_table"):
         SamplingConfig(prompt_lookup_tokens=2, prompt_lookup_backend="table")
+
+
+def test_gpu_table_preserves_batch_mapping_and_resolves_collisions(tmp_path):
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    from mrrobo.proxy.draft_lookup import DraftLookup
+
+    # With these six entries there are 32 buckets. The one-token suffixes
+    # 4 and 36 collide but require different proposals. A longer key can
+    # match the same tail. No lookup may see a token past the current end.
+    proposer = load_proposer(tmp_path, [(4, 1), (36, 2), (2, 4, 3), (3, 5), (5, 6), (6, 8)])
+    lookup = DraftLookup(proposer, "cuda")
+    assert lookup.capacity >= 2
+    rng = np.random.default_rng(561)
+    for _ in range(16):
+        ids = np.tile([36, 2, 4, 3, 5, 6, 4, 36], (128, 1)).astype(np.int32)
+        ids[rng.random(ids.shape) < 0.3] = 29
+        order = rng.permutation(len(ids))[:101]
+        lengths = rng.integers(0, 9, size=len(ids), dtype=np.int32)
+        active = rng.integers(0, 5, size=len(order), dtype=np.int32)
+        previous = rng.integers(0, 64, size=len(ids), dtype=np.int64)
+        output = torch.empty((len(order), proposer.k), device="cuda", dtype=torch.int32)
+        lookup.fill(*(torch.as_tensor(x, device="cuda") for x in (ids, lengths, active, order, previous)), output)
+        expected = []
+        for i, row in enumerate(order):
+            end = int(lengths[row])
+            history = ids[row, max(0, end - proposer.window) : end]
+            proposal = proposer._draft(history, min(proposer.k, proposer.limit - end)) if active[i] else []
+            expected.append(proposal + [previous[row]] * (proposer.k - len(proposal)))
+        np.testing.assert_array_equal(output.cpu().numpy(), expected)

@@ -63,6 +63,8 @@ cfg=$("$LEARNER" benchmarks/continue_grpo.py "$run" --init-adapter "$ADAPTER" \
 ```
 
 The previous round's completions can supply speculative tool-call drafts.
+The table backend uses the V2 GPU n-gram worker interface in vLLM 0.32.
+It fails during startup if the corresponding GPU runner is unavailable.
 vLLM verifies them with the active adapter. Only the verifier's sampled tokens
 and log probabilities are saved. `step020/` identifies the policy that collected
 the batch for update 21. Use `--ngram-gpu` for local prompt lookup or `--lookup 0`

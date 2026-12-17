@@ -106,9 +106,14 @@ class LocalVLLMSampler:
             path = Path(prompt_lookup_table).expanduser().resolve()
             check_table(path, model, revision)
             options["additional_config"] = {"mrrobo_lookup_table": str(path)}
+            # Keep the V2 GPU verifier and recurrent state updates. The
+            # custom_class proposer forces a different model runner.
+            options["worker_cls"] = "mrrobo.proxy.draft_worker.DraftWorker"
             options["speculative_config"] = {
-                "method": "custom_class", "model": "mrrobo.proxy.draft.ToolCallProposer",
+                "method": "ngram_gpu",
                 "num_speculative_tokens": prompt_lookup_tokens,
+                "prompt_lookup_min": 2,
+                "prompt_lookup_max": 8,
             }
         elif prompt_lookup_tokens:
             # Reuse repeated spans of the tool-call syntax. The active LoRA policy

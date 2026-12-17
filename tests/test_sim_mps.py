@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from mrrobo.config import RunConfig, WorkersConfig
+from mrrobo.proxy.sampler import LocalVLLMSampler
 from mrrobo.train import sim_mps
 from mrrobo.train.loop import RLRun, WorkerPool
 
@@ -144,8 +145,11 @@ def test_adapter_load_failure_stops_pool_server_and_engine(tmp_path, monkeypatch
     run._build = Mock()
     run._serve = asyncio.Event().wait
     engine, pool = Mock(), Mock()
+    sampler = object.__new__(LocalVLLMSampler)
+    sampler.engine = engine
+    sampler.offloading = False
     run.proxy = SimpleNamespace(
-        jobs=Mock(), sampler=SimpleNamespace(engine=engine),
+        jobs=Mock(), sampler=sampler,
         wake=AsyncMock(side_effect=RuntimeError("bad adapter")),
     )
     monkeypatch.setattr("mrrobo.train.loop.WorkerPool", Mock(return_value=pool))

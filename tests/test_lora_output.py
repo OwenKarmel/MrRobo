@@ -15,6 +15,12 @@ def test_fused_projection_requires_inplace_lora():
         False, None, fused_output=True
     ):
         pass
+    with pytest.raises(ValueError, match="requires train.inplace_lora"):
+        TrainConfig(fused_lora_input=True)
+    with pytest.raises(ValueError, match="requires train.inplace_lora"), inplace_lora(
+        False, None, fused_input=True
+    ):
+        pass
 
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available() or not torch.version.cuda, reason="requires NVIDIA CUDA")
@@ -42,6 +48,43 @@ def test_fused_rank32_matches_separate_projection(length, width):
 
     for actual, expected in zip(run(True), run(False), strict=True):
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@cuda
+@pytest.mark.parametrize("width", [2560, 4096, 9216])
+@pytest.mark.parametrize("length", [255, 256, 511, 4352])
+def test_adapter_input_and_both_gradients(length, width):
+    from mrrobo.train.lora_input import AdapterInput
+
+    gen = torch.Generator(device="cuda").manual_seed(973)
+    layer = nn.Linear(width, 32, bias=False, device="cuda")
+    x = torch.randn(1, length, width, device="cuda", dtype=torch.bfloat16, generator=gen, requires_grad=True)
+    grad = torch.randn(1, length, 64, device="cuda", generator=gen)[..., ::2]
+
+    def run(fused):
+        result = AdapterInput()(x, layer) if fused else layer(x.float())
+        return result.detach(), *torch.autograd.grad(result, (x, layer.weight), grad)
+
+    for a, b in zip(run(True), run(False), strict=True):
+        torch.testing.assert_close(a, b, rtol=0, atol=0)
+
+
+@cuda
+def test_adapter_input_invalidates_modified_sources_and_preserves_hooks():
+    from mrrobo.train.lora_input import AdapterInput
+
+    inputs = AdapterInput()
+    layer = nn.Linear(2560, 32, bias=False, device="cuda")
+    x = torch.zeros(1, 256, 2560, device="cuda", dtype=torch.bfloat16)
+    assert inputs(x, layer).count_nonzero() == 0
+    first = inputs.converted
+    inputs(x, layer)
+    assert first is not None and inputs.converted is first
+    x.fill_(1)
+    torch.testing.assert_close(inputs(x, layer), layer(x.float()), rtol=0, atol=0)
+    assert inputs.converted is not first
+    with layer.register_forward_hook(lambda *args: torch.ones_like(args[-1])):
+        assert torch.all(inputs(x, layer) == 1)
 
 
 @cuda
@@ -90,7 +133,7 @@ def test_checkpointed_adapter_recomputes_with_the_same_kernel(monkeypatch):
     monkeypatch.setattr(outputs, "_residual", Track())
 
     def run(fused):
-        with inplace_lora(True, model, fused_output=fused), offload_activations(True):
+        with inplace_lora(True, model, fused_output=fused, fused_input=fused), offload_activations(True):
             out = checkpoint(model, x, use_reentrant=False)
             return out.detach(), *torch.autograd.grad(out, (x, *params), g)
 

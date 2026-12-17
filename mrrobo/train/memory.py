@@ -45,7 +45,7 @@ def frozen_qwen_layers(enabled, model):
             del layer.forward
 
 
-def _projection(layer, name, original, fused_output):
+def _projection(layer, name, original, fused_output, inputs=None):
     """Keep both LoRA matmuls in FP32. Round the sum once when writing the BF16 output."""
 
     @wraps(original)
@@ -61,7 +61,8 @@ def _projection(layer, name, original, fused_output):
         ):
             return original(x, *args, **kwargs)
         projection = layer.base_layer(x)
-        hidden = layer.lora_A[name](x.float())
+        first = layer.lora_A[name]
+        hidden = first(x.float()) if inputs is None else inputs(x, first)
         if fused_output and projection.is_cuda and torch.version.cuda:
             from mrrobo.train.lora_output import add_adapter
 
@@ -75,15 +76,22 @@ def _projection(layer, name, original, fused_output):
 
 
 @contextmanager
-def inplace_lora(enabled, model, *, fused_output=False):
+def inplace_lora(enabled, model, *, fused_output=False, fused_input=False):
     """Scope the optimization to plain, unit-scale projections of this particular model."""
     if not enabled:
         if fused_output:
             raise ValueError("train.fused_lora_output requires train.inplace_lora")
+        if fused_input:
+            raise ValueError("train.fused_lora_input requires train.inplace_lora")
         yield
         return
     from peft.tuners.lora.layer import Linear
 
+    inputs = None
+    if fused_input and torch.version.cuda and torch.cuda.is_available():
+        from mrrobo.train.lora_input import AdapterInput
+
+        inputs = AdapterInput()
     changed = []
     try:
         for layer in model.modules():
@@ -103,7 +111,7 @@ def inplace_lora(enabled, model, *, fused_output=False):
                 or layer.lora_B[name].weight.dtype != torch.float32
             ):
                 continue
-            layer.forward = _projection(layer, name, layer.forward, fused_output)
+            layer.forward = _projection(layer, name, layer.forward, fused_output, inputs)
             changed.append(layer)
         yield
     finally:

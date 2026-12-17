@@ -120,10 +120,17 @@ The same target policy verifies both sources of drafts.
 "$LEARNER" benchmarks/build_draft_table.py "$run" --prefix step020/ --out "$run/draft.jsonl"
 cfg=$("$LEARNER" benchmarks/continue_grpo.py "$run" --until 22 \
     --table "$run/draft.jsonl" --lookup 10 --sim-mps \
-    --fused-delta-inputs --fused-delta-carry --fused-lora-output --fused-qwen-layers | tail -1)
+    --fused-delta-inputs --fused-delta-carry --fused-lora-output --fused-lora-input \
+    --fused-qwen-layers | tail -1)
 "$LEARNER" -m mrrobo.cli droid grpo "$cfg"
 "$LEARNER" benchmarks/audit_grpo.py "$cfg"
 ```
+
+The two LoRA switches require in-place adapters. On long rank-32 BF16
+projections, the input path shares FP32 casts of identical unmodified inputs
+and rounds the input gradient directly to BF16. The output path writes the
+sum of the base and the FP32 adapter result into the base buffer.
+Both retain full FP32 products for trainable weights.
 
 Resuming keeps the schedule, spare cursor, latest updated adapter and optimizer
 state. `--until` is the inclusive checkpoint number. Reuse the generated YAML

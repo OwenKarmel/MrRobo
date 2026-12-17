@@ -83,6 +83,7 @@ class LocalTrainer:
         max_logprob_gap: float | None = None,
         inplace_lora: bool = False,
         fused_lora_output: bool = False,
+        fused_lora_input: bool = False,
         fused_qwen_layers: bool = False,
         offload_activations: bool = False,
     ):
@@ -98,6 +99,7 @@ class LocalTrainer:
         self.max_logprob_gap = max_logprob_gap
         self.inplace_lora = inplace_lora
         self.fused_lora_output = fused_lora_output
+        self.fused_lora_input = fused_lora_input
         self.fused_qwen_layers = fused_qwen_layers
         self.offload_activations = offload_activations
         self.processor = AutoProcessor.from_pretrained(base_model, revision=revision)
@@ -190,7 +192,10 @@ class LocalTrainer:
                 self.torch_delta_scan, self.model,
                 fused_inputs=self.fused_delta_inputs, fused_carry=self.fused_delta_carry,
             ),
-            inplace_lora(self.inplace_lora, self.model, fused_output=self.fused_lora_output),
+            inplace_lora(
+                self.inplace_lora, self.model,
+                fused_output=self.fused_lora_output, fused_input=self.fused_lora_input,
+            ),
             frozen_qwen_layers(self.fused_qwen_layers, self.model),
             offload_activations(self.offload_activations),
         ):
@@ -348,6 +353,7 @@ def make_trainer(cfg: Any, learning_rate: float | None = None, init_adapter: str
         max_logprob_gap=cfg.train.max_logprob_gap,
         inplace_lora=cfg.train.inplace_lora,
         fused_lora_output=cfg.train.fused_lora_output,
+        fused_lora_input=cfg.train.fused_lora_input,
         fused_qwen_layers=cfg.train.fused_qwen_layers,
         offload_activations=cfg.train.offload_activations,
         device="cuda",

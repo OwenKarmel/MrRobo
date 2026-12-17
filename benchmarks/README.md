@@ -132,6 +132,19 @@ ISAAC_PHYSX_BACKEND=batched EHSBENCH_PREFILL_LAYOUTS=0 \
 "$LEARNER" benchmarks/compare_replays.py runs/stock runs/fast --out runs/fast.jsonl --exact
 ```
 
+For an independent byte comparison of runs at the same width, hash the raw
+120 Hz motion arrays, input actions and grading events. File names must
+match. The hashes include signed zeros, the signs of quaternions and the
+last tick before each lane resets. Supply multiple directories for distinct
+parts of one suite. Continue to use `compare_replays.py` for force sensors,
+contact thresholds, pixel differences and numerical error measurements.
+
+```sh
+"$LEARNER" benchmarks/hash_replays.py runs/stock > runs/stock-hashes.json
+"$LEARNER" benchmarks/hash_replays.py runs/fast > runs/fast-hashes.json
+diff -u runs/stock-hashes.json runs/fast-hashes.json
+```
+
 Use the same `--tasks` list for record and replay. `--check-control` compares IK
 joint targets at each substep and reapplies the original command. Omit it to
 time the optimized controller independently. `--substeps` adds synchronous

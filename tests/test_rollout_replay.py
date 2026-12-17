@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from benchmarks.compare_replays import compare
+from benchmarks.hash_replays import digest
 
 
 def trace(width=1):
@@ -39,6 +40,39 @@ def test_compare_lanes_end_before_autoreset():
     assert rows[1]["progress_error"] == 0.5
     assert rows[1]["max_force_n"] == 3
     assert rows[1]["step_delta"] == -1 and rows[1]["end"] == -1
+
+
+def test_digest_counts_active_substeps_and_keeps_raw_bits(tmp_path):
+    data = trace(2)
+    data["end"][2, 0] = 1
+    data["end"][-1, 1] = 0
+    path = tmp_path / "demo.npz"
+
+    def read():
+        np.savez(path, **data)
+        return digest([tmp_path])
+
+    with pytest.raises(ValueError, match="--substeps"):
+        read()
+    for key in ("joint_pos", "joint_vel", "pos_mug", "quat_mug", "force_mug"):
+        data[f"substep_{key}"] = np.repeat(data[key][:-1, :, None], 8, axis=2)
+    start = read()
+    assert (start["lanes"], start["ticks"], start["elements"]) == (2, 48, 48 * (26 + 3 + 4))
+    data["substep_pos_mug"][2, 0] = 2.0
+    data["substep_force_mug"][:, :] = 9.0
+    data["rgb_cam"][:] = 64
+    assert read() == start
+    data["substep_joint_pos"][1, 0, -1, -1] = -0.0
+    assert read()["motion"] != start["motion"]
+    data["progress_reach"][-1, 1] = 0.5
+    assert read()["events"] != start["events"]
+    data["actions"][0, 0] = 1.0
+    assert read()["actions"] != start["actions"]
+    with pytest.raises(ValueError, match="Duplicate"):
+        digest([tmp_path, tmp_path])
+    data["substep_pos_mug"][0, 1, 0, 0] = np.nan
+    with pytest.raises(ValueError, match="Invalid substep_pos_mug"):
+        read()
 
 
 def test_compare_every_physics_tick_including_terminal_before_autoreset():

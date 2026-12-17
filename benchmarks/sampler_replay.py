@@ -23,9 +23,14 @@ from mrrobo.proxy.sampler import collapse_image_pads, make_sampler
 from mrrobo.train.trainer import load_episode
 
 
-def prefixes(root: Path, size: int, calls: int):
+def prefixes(root: Path, size: int, calls: int, prefix: str = ""):
     paths = sorted((root / "episodes").glob("*/episode.json"))
-    paths = [p.parent for p in paths if len(json.loads(p.read_text())["turns"]) == calls]
+    eligible = []
+    for path in paths:
+        meta = json.loads(path.read_text())
+        if meta["key"].startswith(prefix) and len(meta["turns"]) == calls:
+            eligible.append(path.parent)
+    paths = eligible
     if len(paths) < size:
         raise ValueError(f"Expected at least {size} episodes of {calls} calls")
     return [load_episode(p) for p in paths[:size]]
@@ -41,7 +46,7 @@ async def benchmark(args):
     if not cfg.agent.call_budget or cfg.agent.call_budget < 2 * args.turns + 4 or args.turns < 2:
         raise ValueError("Need a fixed call budget and two nonoverlapping sections of at least two turns each")
     count = cfg.agent.call_budget
-    episodes = prefixes(args.run, max(args.sizes), count)
+    episodes = prefixes(args.run, max(args.sizes), count, args.prefix)
     # Use the rollout proxy's image cache and final-only delivery in *both* cases.
     cfg = replace(
         cfg,
@@ -51,6 +56,7 @@ async def benchmark(args):
             cfg.sampling,
             prompt_lookup_tokens=args.lookup,
             prompt_lookup_backend=args.lookup_backend,
+            prompt_lookup_table=args.table,
             gpu_memory_utilization=args.memory,
             max_num_batched_tokens=args.batched_tokens,
         ),
@@ -65,6 +71,7 @@ async def benchmark(args):
     print("Engine startup (s)", time.monotonic() - start, flush=True)
 
     async def sample(i, turn, temperature):
+        nonlocal completed
         ep = episodes[i]
         length = ep["meta"]["turns"][turn]["prompt_len"]
         ids = ep["token_ids"][:length].tolist()
@@ -79,6 +86,9 @@ async def benchmark(args):
             or not all(math.isfinite(p) for p in result.logprobs)
         ):
             raise RuntimeError("Incomplete or nonfinite policy sample")
+        completed += 1
+        if args.log_every and completed % args.log_every == 0:
+            print(f"{name} x {size}, {completed} calls in {time.monotonic() - segment_start:.1f} s", flush=True)
         return {
             "episode": ep["meta"]["key"],
             "turn": turn,
@@ -103,8 +113,13 @@ async def benchmark(args):
                 ("short", range(4, 4 + args.turns), cfg.sampling.temperature),
                 ("long", range(count - args.turns, count), cfg.sampling.temperature),
             ):
+                if name not in args.modes:
+                    continue
+                completed = 0
+                segment_start = time.monotonic()
                 warmup = await asyncio.gather(*(sample(i, turns[0], temp) for i in range(size)))
                 t = time.monotonic()
+                warmup_s = t - segment_start
                 streams = await asyncio.gather(*(stream(i, turns[1:], temp) for i in range(size)))
                 elapsed = time.monotonic() - t
                 rows = [r for group in streams for r in group]
@@ -113,6 +128,7 @@ async def benchmark(args):
                 result = {
                     "size": size,
                     "mode": name,
+                    "warmup_s": warmup_s,
                     "elapsed": elapsed,
                     "count": len(rows),
                     "tokens": tokens,
@@ -134,9 +150,13 @@ if __name__ == "__main__":
     parser.add_argument("--adapter", type=Path, help="defaults to the run's initial adapter")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--sizes", type=int, nargs="+", default=[4, 8])
+    parser.add_argument("--modes", nargs="+", choices=["greedy", "short", "long"], default=["greedy", "short", "long"])
+    parser.add_argument("--prefix", default="", help="select episode keys by prefix, e.g. step021/")
     parser.add_argument("--turns", type=int, default=10)
+    parser.add_argument("--log-every", type=int, default=0, help="report progress every N calls, including warm-up")
     parser.add_argument("--lookup", type=int, default=0)
-    parser.add_argument("--lookup-backend", choices=["ngram", "ngram_gpu"], default="ngram")
+    parser.add_argument("--lookup-backend", choices=["ngram", "ngram_gpu", "table"], default="ngram")
+    parser.add_argument("--table")
     parser.add_argument("--memory", type=float, default=0.86)
     parser.add_argument("--batched-tokens", type=int)
     asyncio.run(benchmark(parser.parse_args()))

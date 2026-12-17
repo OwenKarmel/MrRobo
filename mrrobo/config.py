@@ -41,8 +41,10 @@ class SamplingConfig:
     """vLLM's concurrent-sequence cap (None: vLLM's default); lower it with a small memory share."""
     prompt_lookup_tokens: int = 0
     """Number of n-gram draft tokens for exact rejection sampling by the policy. Zero disables it."""
-    prompt_lookup_backend: Literal["ngram", "ngram_gpu"] = "ngram"
-    """Where vLLM searches the existing prompt for matching token sequences."""
+    prompt_lookup_backend: Literal["ngram", "ngram_gpu", "table"] = "ngram"
+    """Search the active prompt or a table of continuations from earlier policy outputs."""
+    prompt_lookup_table: str | None = None
+    """Local JSONL file from benchmarks/build_draft_table.py for the table backend."""
     max_num_batched_tokens: int | None = None
     """Optional vLLM prefill and decode token budget per scheduler iteration."""
     max_images: int = 40
@@ -52,8 +54,10 @@ class SamplingConfig:
     def __post_init__(self):
         if type(self.prompt_lookup_tokens) is not int or self.prompt_lookup_tokens < 0:
             raise ValueError("sampling.prompt_lookup_tokens must be a nonnegative integer")
-        if self.prompt_lookup_backend not in ("ngram", "ngram_gpu"):
-            raise ValueError("sampling.prompt_lookup_backend must be ngram or ngram_gpu")
+        if self.prompt_lookup_backend not in ("ngram", "ngram_gpu", "table"):
+            raise ValueError("sampling.prompt_lookup_backend must be ngram, ngram_gpu or table")
+        if self.prompt_lookup_tokens and self.prompt_lookup_backend == "table" and not self.prompt_lookup_table:
+            raise ValueError("sampling.prompt_lookup_table is required for table drafts")
         if self.max_num_batched_tokens is not None and (
             type(self.max_num_batched_tokens) is not int or self.max_num_batched_tokens < 1
         ):
@@ -238,6 +242,8 @@ class WorkersConfig:
     """Maximum same-seed DROID attempts per Isaac process. One preserves the scalar worker."""
     rollout_backend: Literal["stock", "graphs", "batched"] = "stock"
     """GPU PhysX path for grouped workers. Native options require a matching accelerator build."""
+    longest_first: bool = False
+    """Queue multi-object DROID jobs first, preserving the plan, group IDs and optimizer order."""
 
     def __post_init__(self):
         if self.gradient_gpu is not None and (

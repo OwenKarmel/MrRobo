@@ -3,6 +3,27 @@ import asyncio
 from mrrobo.proxy.jobs import Job, JobQueue
 
 
+def test_shutdown_drains_idle_long_polls_without_leasing_more_jobs():
+    import pytest
+
+    async def scenario():
+        q = JobQueue()
+        idle = asyncio.create_task(q.next_group("w1", 8))
+        await asyncio.sleep(0)
+        assert not idle.done()
+        await q.close()
+        assert await asyncio.wait_for(idle, 1) == []
+        assert await asyncio.wait_for(q.next("w2"), 1) is None
+        with pytest.raises(RuntimeError, match="shutdown"):
+            await q.submit([Job("a", "g", "/t/A", 0, "k/a")])
+        pending = JobQueue()
+        await pending.submit([Job("a", "g", "/t/A", 0, "k/a")])
+        await pending.close()
+        assert await pending.next_group("w0", 8) == []
+
+    asyncio.run(scenario())
+
+
 def test_affinity_and_infra_retry():
     async def scenario():
         q = JobQueue(max_attempts=2)
@@ -112,6 +133,27 @@ def test_group_lease_is_atomic_and_does_not_mix_prompts():
         assert (await q.next("w4"))["episode_key"] == "g-r1"
 
     asyncio.run(scenario())
+
+
+def test_cost_order_only_affects_submission():
+    from types import SimpleNamespace
+
+    from mrrobo.config import RunConfig, WorkersConfig
+    from mrrobo.train.loop import RLRun
+
+    run = object.__new__(RLRun)
+    run.cfg = RunConfig("order", workers=WorkersConfig(rollout_lanes=8, longest_first=True))
+    run.teacher_only = False
+    run.train_tasks = {name: SimpleNamespace(goals=list(range(n)), max_env_steps=length)
+                       for name, n, length in (("a", 1, 100), ("b", 3, 90), ("c", 1, 300))}
+    jobs = run._jobs([("a", 123), ("b", 124), ("c", 125)], 2, "tag")
+    original = [j.episode_key for j in jobs]
+    ordered = run._queue_order(jobs)
+    assert [j.task_dir for j in ordered] == ["b", "b", "c", "c", "a", "a"]
+    assert [j.episode_key for j in ordered] == original[2:] + original[:2]
+    assert [j.episode_key for j in jobs] == original
+    run.teacher_only = True
+    assert run._queue_order(jobs) is jobs
 
 
 def test_old_poll_and_stale_result_cannot_take_a_replacement_lease():

@@ -11,6 +11,7 @@ import itertools
 import logging
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
 
 from PIL import Image
@@ -80,6 +81,7 @@ class LocalVLLMSampler:
         reuse_images: bool = False,
         prompt_lookup_tokens: int = 0,
         prompt_lookup_backend: str = "ngram",
+        prompt_lookup_table: str | None = None,
         max_num_batched_tokens: int | None = None,
     ):
         from vllm import AsyncEngineArgs
@@ -90,7 +92,19 @@ class LocalVLLMSampler:
             options["max_num_seqs"] = max_num_seqs
         if max_num_batched_tokens is not None:
             options["max_num_batched_tokens"] = max_num_batched_tokens
-        if prompt_lookup_tokens:
+        if prompt_lookup_tokens and prompt_lookup_backend == "table":
+            from mrrobo.proxy.draft import check_table
+
+            if not prompt_lookup_table:
+                raise ValueError("Missing prompt_lookup_table")
+            path = Path(prompt_lookup_table).expanduser().resolve()
+            check_table(path, model, revision)
+            options["additional_config"] = {"mrrobo_lookup_table": str(path)}
+            options["speculative_config"] = {
+                "method": "custom_class", "model": "mrrobo.proxy.draft.ToolCallProposer",
+                "num_speculative_tokens": prompt_lookup_tokens,
+            }
+        elif prompt_lookup_tokens:
             # Reuse repeated spans of the tool-call syntax. The active LoRA policy
             # verifies every draft, and supplies the log probabilities for GRPO.
             options["speculative_config"] = {
@@ -205,6 +219,7 @@ def make_sampler(cfg: Any, renderer: Any) -> Sampler:
         max_num_seqs=cfg.sampling.max_num_seqs,
         prompt_lookup_tokens=cfg.sampling.prompt_lookup_tokens,
         prompt_lookup_backend=cfg.sampling.prompt_lookup_backend,
+        prompt_lookup_table=cfg.sampling.prompt_lookup_table,
         max_num_batched_tokens=cfg.sampling.max_num_batched_tokens,
         reuse_images=cfg.workers.rollout_lanes > 1,
         max_images=cfg.sampling.max_images,

@@ -36,10 +36,19 @@ class JobQueue:
         self._worker_task: dict[str, str] = {}
         self._generation: dict[str, int] = {}
         self._cv = asyncio.Condition()
+        self._closed = False
         self.max_attempts = max_attempts
+
+    async def close(self) -> None:
+        """Release idle HTTP long polls before the trainer shuts down its proxy."""
+        async with self._cv:
+            self._closed = True
+            self._cv.notify_all()
 
     async def submit(self, jobs: list[Job]) -> None:
         async with self._cv:
+            if self._closed:
+                raise RuntimeError("Cannot submit jobs after shutdown")
             self._pending.extend(jobs)
             self._cv.notify_all()
 
@@ -54,7 +63,7 @@ class JobQueue:
         generation = self._generation.get(worker, 0)
         deadline = time.monotonic() + POLL_WAIT_S
         async with self._cv:
-            while not self._pending:
+            while not self._pending and not self._closed:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return []
@@ -64,7 +73,7 @@ class JobQueue:
                     return []
             # A disconnected long poll may still be waiting when a replacement
             # worker takes over the same name after an update or Kit exit.
-            if generation != self._generation.get(worker, 0):
+            if self._closed or generation != self._generation.get(worker, 0):
                 return []
             first = self._pick(worker)
             jobs = [first]

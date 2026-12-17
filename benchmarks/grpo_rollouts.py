@@ -25,13 +25,14 @@ async def benchmark(args):
         model=replace(cfg.model, init_adapter=str(args.adapter.resolve())),
         train=replace(cfg.train, schedule=None),
     )
-    if args.lanes or args.workers or args.backend:
+    if args.lanes or args.workers or args.backend or args.longest_first:
         cfg = replace(
             cfg,
             workers=replace(
                 cfg.workers,
                 rollout_lanes=args.lanes or cfg.workers.rollout_lanes,
                 rollout_backend=args.backend or cfg.workers.rollout_backend,
+                longest_first=args.longest_first or cfg.workers.longest_first,
                 per_gpu={args.sim_gpu: args.workers} if args.workers else cfg.workers.per_gpu,
             ),
         )
@@ -41,6 +42,7 @@ async def benchmark(args):
             "gpu_memory_utilization": args.memory,
             "prompt_lookup_tokens": args.lookup,
             "prompt_lookup_backend": args.lookup_backend,
+            "prompt_lookup_table": args.table,
             "max_num_batched_tokens": args.batched_tokens,
             "max_num_seqs": args.seqs,
         }.items()
@@ -95,7 +97,7 @@ async def benchmark(args):
             if len(records) != metrics["requested"]:
                 raise RuntimeError("Infrastructure failures excluded some episodes. Check workers and report.jsonl")
     finally:
-        run.stop()
+        await run.aclose()
 
 
 if __name__ == "__main__":
@@ -108,10 +110,12 @@ if __name__ == "__main__":
     parser.add_argument("--workers", type=int)
     parser.add_argument("--lanes", type=int)
     parser.add_argument("--backend", choices=["stock", "graphs", "batched"])
+    parser.add_argument("--longest-first", action="store_true")
     parser.add_argument("--sim-gpu", type=int, default=1)
     parser.add_argument("--memory", type=float)
     parser.add_argument("--lookup", type=int, help="n-gram speculative tokens, 0 disables")
-    parser.add_argument("--lookup-backend", choices=["ngram", "ngram_gpu"])
+    parser.add_argument("--lookup-backend", choices=["ngram", "ngram_gpu", "table"])
+    parser.add_argument("--table")
     parser.add_argument("--batched-tokens", type=int)
     parser.add_argument("--seqs", type=int)
     parser.add_argument("--size", type=int)

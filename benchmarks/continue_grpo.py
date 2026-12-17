@@ -1,0 +1,153 @@
+"""Prepare a local continuation of the step-20 DROID adapter, or resume one.
+
+Generate the entire equal-weight schedule once. Shortening a launch changes
+only its stopping point. Subsequent launches keep the remaining rows, spare
+cursor, latest policy and AdamW state.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from dataclasses import replace
+from itertools import pairwise
+from pathlib import Path
+
+from mrrobo.config import RunConfig, dump_config, load_config
+from mrrobo.train.droid_pipeline import plan
+from mrrobo.train.loop import discover_tasks
+
+
+def check_adapter(path: Path, model):
+    meta = json.loads((path / "adapter_config.json").read_text())
+    expected = {"base_model_name_or_path": model.base_model, "r": model.lora_rank, "lora_alpha": model.lora_alpha}
+    for field, value in expected.items():
+        if meta.get(field) != value:
+            raise ValueError(f"Unexpected {field} in {path}")
+    if not (path / "adapter_model.safetensors").is_file():
+        raise FileNotFoundError(f"Missing adapter weights in {path}")
+
+
+def initial(root: Path, adapter: Path) -> RunConfig:
+    """Use the original policy, reward, group sizes and learner hyperparameters."""
+    cfg = load_config("configs/droid_corrections_grpo.yaml")
+    check_adapter(adapter, cfg.model)
+    return replace(
+        cfg,
+        name=root.name,
+        out_dir=str(root.parent),
+        model=replace(cfg.model, init_adapter=str(adapter)),
+        workers=replace(cfg.workers, per_gpu={1: 4}, learner_gpu=0, gradient_gpu=1, rollout_lanes=8),
+        sampling=replace(
+            cfg.sampling, gpu_memory_utilization=0.92, prompt_lookup_tokens=5, prompt_lookup_backend="ngram_gpu"
+        ),
+        train=replace(
+            cfg.train,
+            schedule=str(root / "schedule.json"),
+            torch_delta_scan=True,
+            inplace_lora=True,
+            offload_activations=True,
+            start_step=20,
+            steps=40,
+        ),
+        # The first 20 rows of steps are skipped. The next task seeds start at 125.
+        plan=replace(cfg.plan, seed_start=117),
+    )
+
+
+def initialize_plan(cfg: RunConfig):
+    root = cfg.run_dir
+    tasks = discover_tasks(Path(cfg.tasks_dir), "train")
+    if not tasks:
+        raise ValueError("No DROID training tasks")
+    # All tasks receive the same floor weight. These are synthetic planner
+    # inputs, never evaluation results.
+    weights = {Path(task).name: {"success": 0.0} for task in tasks}
+    root.mkdir(parents=True, exist_ok=False)
+    path = root / "weights.json"
+    path.write_text(json.dumps(weights, sort_keys=True))
+    plan(cfg, path)
+
+
+def resume(root: Path) -> RunConfig:
+    cfg = load_config(root / "config.yaml")
+    if cfg.run_dir.resolve() != root.resolve() or not cfg.train.schedule:
+        raise ValueError("Select the original run directory and schedule")
+    rows = [json.loads(s) for s in (root / "metrics.jsonl").read_text().splitlines()]
+    steps = [r for r in rows if "step" in r]
+    if not steps or any(a["step"] + 1 != b["step"] for a, b in pairwise(steps)):
+        raise ValueError("Expected contiguous completed GRPO steps")
+    start = steps[-1]["step"] + 1
+    limit = json.loads(Path(cfg.train.schedule).read_text())["steps"]
+    updated = [r for r in steps if r["train_episodes"]]
+    if updated:
+        name = f"step{updated[-1]['step'] + 1:03d}"
+        adapter = root / "adapters" / name
+        state = root / "optimizer" / f"{name}.pt"
+        if not state.is_file():
+            raise FileNotFoundError(f"Missing optimizer state {state}")
+    else:
+        adapter = Path(cfg.model.init_adapter)
+    check_adapter(adapter, cfg.model)
+    return replace(
+        cfg,
+        model=replace(cfg.model, init_adapter=str(adapter)),
+        train=replace(cfg.train, start_step=start, steps=limit, start_spares_used=steps[-1]["spares_used"]),
+    )
+
+
+def configure(args):
+    root = args.run.resolve()
+    fresh = args.init_adapter is not None
+    cfg = initial(root, args.init_adapter.resolve()) if fresh else resume(root)
+    start = cfg.train.start_step
+    if not start < args.until <= cfg.train.steps:
+        raise ValueError(f"Expected an inclusive stop in {start + 1}..{cfg.train.steps}")
+    workers = cfg.workers
+    if args.backend:
+        workers = replace(workers, rollout_backend=args.backend)
+    if args.workers is not None:
+        if args.workers <= 0:
+            raise ValueError("Expected at least one worker")
+        workers = replace(workers, per_gpu={1: args.workers})
+    if args.longest_first is not None:
+        workers = replace(workers, longest_first=args.longest_first)
+    sampling = cfg.sampling
+    if args.table:
+        from mrrobo.proxy.draft import check_table
+
+        check_table(args.table, cfg.model.base_model, cfg.model.revision)
+        sampling = replace(sampling, prompt_lookup_backend="table", prompt_lookup_table=str(args.table.resolve()))
+    elif args.ngram_gpu:
+        sampling = replace(sampling, prompt_lookup_backend="ngram_gpu", prompt_lookup_table=None)
+    if args.lookup is not None:
+        sampling = replace(sampling, prompt_lookup_tokens=args.lookup)
+    if args.port is not None:
+        cfg = replace(cfg, proxy_port=args.port)
+    if fresh:
+        initialize_plan(cfg)
+    cfg = replace(cfg, workers=workers, sampling=sampling, train=replace(cfg.train, steps=args.until))
+    out = root / f"continue-{start + 1:03d}-{args.until:03d}.yaml"
+    with out.open("x") as f:
+        f.write(dump_config(cfg))
+    return out
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run", type=Path, help="new or existing local continuation directory")
+    parser.add_argument("--until", type=int, required=True, help="inclusive final checkpoint number")
+    parser.add_argument("--init-adapter", type=Path, help="step-20 PEFT directory for a new run with fresh AdamW")
+    parser.add_argument("--backend", choices=["stock", "graphs", "batched"])
+    parser.add_argument("--workers", type=int, help="Isaac processes on GPU 1")
+    parser.add_argument("--port", type=int, help="local sampler proxy port")
+    parser.add_argument("--longest-first", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--lookup", type=int, help="draft tokens per pass, zero disables")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--table", type=Path, help="drafts from earlier training completions")
+    group.add_argument("--ngram-gpu", action="store_true", help="switch back to GPU prompt lookup")
+    print(configure(parser.parse_args()))
+
+
+if __name__ == "__main__":
+    main()

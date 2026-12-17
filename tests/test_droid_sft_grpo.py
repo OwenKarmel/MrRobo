@@ -187,13 +187,13 @@ def test_resume_runs_the_remaining_steps_with_their_schedule_rows_and_unused_spa
     run._spares_used = cfg.train.start_spares_used
     ran = []
 
-    async def start():
+    async def noop():
         pass
 
     async def train_step(step):
         ran.append(step)
 
-    run.start, run.stop, run.train_step = start, lambda: None, train_step
+    run.start, run.aclose, run.train_step = noop, noop, train_step
     asyncio.run(run.run())
     assert ran == list(range(12, 20))
     # step index 12 samples the schedule's step-13 rows and would save adapters/step013

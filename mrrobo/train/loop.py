@@ -117,7 +117,7 @@ class WorkerPool:
                 p.wait()
 
     @contextmanager
-    def release_gpu(self, gpu: int):
+    def release_gpu(self, gpu: int, *, resume: bool = True):
         """Only between rounds, after all planned and spare jobs have drained."""
         workers = [wid for wid, (_, env, _) in self._spawn_args.items() if env["CUDA_VISIBLE_DEVICES"] == str(gpu)]
         self._stop(workers)
@@ -126,8 +126,9 @@ class WorkerPool:
                 self.on_restart(wid)
         # Resume only on success. RLRun.stop cleans up any remaining processes on failure.
         yield
-        for wid in workers:
-            self._spawn(wid)
+        if resume:
+            for wid in workers:
+                self._spawn(wid)
 
 
 def load_schedule(path: str | Path) -> list[dict[str, Any]]:
@@ -158,7 +159,7 @@ class RLRun:
         self.curriculum = Curriculum(
             by_level, promote_at=cfg.curriculum.promote_at_success, window=cfg.curriculum.window_groups * cfg.train.group_size
         )
-        self.metrics = open(self.run_dir / "metrics.jsonl", "a")
+        self.metrics_path = self.run_dir / "metrics.jsonl"
         self.schedule = load_schedule(cfg.train.schedule) if cfg.train.schedule else None
         self._spares_used = cfg.train.start_spares_used
 
@@ -191,6 +192,7 @@ class RLRun:
         import uvicorn
 
         server = uvicorn.Server(uvicorn.Config(self.app, host=self.cfg.proxy_host, port=self.cfg.proxy_port, log_level="warning"))
+        self._http_server = server
         await server.serve()
 
     @property
@@ -234,6 +236,18 @@ class RLRun:
         if engine is not None:  # release the GPU memory vLLM holds
             engine.shutdown()
 
+    async def aclose(self) -> None:
+        """Let outstanding long polls finish before closing the event loop."""
+        try:
+            if self._pool is not None:
+                self._pool.stop()
+                self._pool = None
+            await self.proxy.jobs.close()
+            self._http_server.should_exit = True
+            await self._server
+        finally:
+            self.stop()
+
     # ------------------------------------------------------------------ rollouts
 
     def _jobs(self, groups: list[tuple[str, int]], group_size: int, tag: str) -> list[Job]:
@@ -251,6 +265,18 @@ class RLRun:
             [j.job_id for j in jobs], self.cfg.workers.episode_timeout_s,
             check_workers=self._pool.check if self._pool is not None else None,
         )
+
+    def _queue_order(self, jobs: list[Job]) -> list[Job]:
+        """Prioritize likely stragglers within one wave. Never change training or spare selection."""
+        workers = self.cfg.workers
+        if not workers.longest_first or workers.rollout_lanes == 1 or self.teacher_only:
+            return jobs
+
+        def cost(job: Job):
+            spec = self.train_tasks.get(job.task_dir)
+            return (len(spec.goals), spec.max_env_steps) if spec is not None else (0, 0)
+
+        return sorted(jobs, key=cost, reverse=True)
 
     def _records(self, jobs: list[Job], results: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         records = []
@@ -274,7 +300,7 @@ class RLRun:
     async def rollouts(self, groups: list[tuple[str, int]], group_size: int, tag: str) -> list[dict[str, Any]]:
         """Run every group; returns one record per finished episode (infra errors excluded)."""
         jobs = self._jobs(groups, group_size, tag)
-        await self.proxy.jobs.submit(jobs)
+        await self.proxy.jobs.submit(self._queue_order(jobs))
         return self._records(jobs, await self._wait(jobs))
 
     async def _discard(self, jobs: list[Job]) -> None:
@@ -291,8 +317,8 @@ class RLRun:
     # ------------------------------------------------------------------ steps
 
     def _log(self, row: dict[str, Any]) -> None:
-        self.metrics.write(json.dumps(row) + "\n")
-        self.metrics.flush()
+        with self.metrics_path.open("a") as metrics:
+            metrics.write(json.dumps(row) + "\n")
         logger.info("%s", row)
 
     @staticmethod
@@ -364,7 +390,7 @@ class RLRun:
         prestart = self.schedule is not None and cfg.train.prestart_spares and cfg.train.min_kept_groups > 0
         spare_jobs: list[Job] = []
         planned_jobs = self._jobs(groups, cfg.train.group_size, f"step{step:03d}")
-        await self.proxy.jobs.submit(planned_jobs)
+        await self.proxy.jobs.submit(self._queue_order(planned_jobs))
         if prestart:  # queued behind the planned jobs; the spares they are is decided below
             ahead = self._peek_spare_groups(cfg.train.min_kept_groups)
             spare_jobs = self._jobs(ahead, cfg.train.group_size, f"step{step:03d}t")
@@ -413,7 +439,8 @@ class RLRun:
             if cfg.workers.gradient_gpu is not None and len(batch) > 1:
                 from mrrobo.train.parallel import parallel_step
 
-                with self._pool.release_gpu(cfg.workers.gradient_gpu):
+                more_rollouts = step + 1 < cfg.train.steps or bool(cfg.eval.dev_every_steps)
+                with self._pool.release_gpu(cfg.workers.gradient_gpu, resume=more_rollouts):
                     stats = parallel_step(self.trainer, cfg, batch)
             else:
                 stats = self.trainer.train_step(batch, cfg.train.importance_ratio_clip, cfg.train.loss,
@@ -471,7 +498,7 @@ class RLRun:
             if self.cfg.eval.dev_every_steps:
                 await self.dev_eval(self.cfg.train.steps)
         finally:
-            self.stop()
+            await self.aclose()
 
 
 def run(cfg: RunConfig) -> None:

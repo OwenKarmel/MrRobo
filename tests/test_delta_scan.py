@@ -4,7 +4,36 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from mrrobo.train.delta_scan import torch_delta_scan, use_torch_scan
+from mrrobo.train.delta_scan import _ChunkRecurrence, torch_delta_scan, use_torch_scan
+
+
+@pytest.mark.parametrize("mode", ["readout", "state", "both"])
+def test_chunk_backward_finite_differences(mode):
+    generator = torch.Generator().manual_seed(417)
+
+    def sample(*shape):
+        return torch.randn(*shape, generator=generator, dtype=torch.float64).requires_grad_()
+
+    leading = (1, 2, 3)
+    inputs = (
+        sample(*leading, 2, 3),
+        sample(*leading, 2, 4),
+        sample(*leading, 2, 4),
+        sample(*leading, 2, 2),
+        sample(*leading, 1, 1),
+        sample(*leading, 2, 4),
+        sample(1, 2, 4, 3),
+    )
+
+    def evaluate(*args):
+        y, final = _ChunkRecurrence.apply(*args)
+        if mode == "readout":
+            return y
+        if mode == "state":
+            return final
+        return y, final
+
+    assert torch.autograd.gradcheck(evaluate, inputs, fast_mode=True)
 
 
 @pytest.mark.parametrize("length", [1, 64, 179])

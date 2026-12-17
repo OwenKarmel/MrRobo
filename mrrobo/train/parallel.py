@@ -40,8 +40,19 @@ def partition(episodes: list[TrainEpisode]) -> tuple[list[TrainEpisode], list[Tr
 
 
 def _accumulate(trainer, cfg, episodes, tokens):
+    import torch
+
     train = cfg.train
-    return trainer.accumulate(episodes, tokens, train.importance_ratio_clip, train.loss, train.cispo_max_ratio)
+    # Each process owns one device. Profile the learner's allocator separately
+    # from the sleeping engine's allocations and all other processes.
+    torch.cuda.reset_peak_memory_stats()
+    retries = torch.cuda.memory_stats().get("num_alloc_retries", 0)
+    totals = trainer.accumulate(episodes, tokens, train.importance_ratio_clip, train.loss, train.cispo_max_ratio)
+    return totals, {
+        "peak_allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
+        "peak_reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
+        "allocation_retries": torch.cuda.memory_stats().get("num_alloc_retries", 0) - retries,
+    }
 
 
 def gradients(model):
@@ -71,11 +82,11 @@ def _replica(root: Path) -> None:
     work = json.loads((root / "work.json").read_text())
     episodes = [TrainEpisode(Path(path), adv) for path, adv in work["episodes"]]
     trainer = make_trainer(cfg, init_adapter=str(root / "adapter"))
-    totals = _accumulate(trainer, cfg, episodes, work["tokens"])
+    totals, memory = _accumulate(trainer, cfg, episodes, work["tokens"])
     grads = {name: grad.detach().cpu().contiguous() for name, grad in gradients(trainer.model).items()}
     save_file(grads, root / "gradients.safetensors")
     (root / "result.json").write_text(
-        json.dumps({"totals": totals, "seconds": time.monotonic() - start}, allow_nan=False)
+        json.dumps({"totals": totals, "memory": memory, "seconds": time.monotonic() - start}, allow_nan=False)
     )
 
 
@@ -107,7 +118,7 @@ def parallel_accumulate(trainer: LocalTrainer, cfg: RunConfig, episodes: list[Tr
         start = time.monotonic()
         proc = subprocess.Popen([sys.executable, "-m", "mrrobo.train.parallel", str(root)], env=env)
         try:
-            totals = _accumulate(trainer, cfg, primary, tokens)
+            totals, memory = _accumulate(trainer, cfg, primary, tokens)
             primary_s = time.monotonic() - start
             if proc.wait() != 0:
                 raise RuntimeError(f"Gradient replica on GPU {gpu} failed with status {proc.returncode}")
@@ -121,7 +132,13 @@ def parallel_accumulate(trainer: LocalTrainer, cfg: RunConfig, episodes: list[Tr
         if totals["tokens"] != tokens:
             raise RuntimeError("Sampled token count changed during gradient accumulation")
         merge_gradients(trainer.model, root / "gradients.safetensors")
-        return totals, {"primary_s": primary_s, "replica_s": result["seconds"], "replica_episodes": len(replica)}
+        return totals, {
+            "primary_s": primary_s,
+            "replica_s": result["seconds"],
+            "replica_episodes": len(replica),
+            **{f"primary_{k}": v for k, v in memory.items()},
+            **{f"replica_{k}": v for k, v in result["memory"].items()},
+        }
 
 
 def parallel_step(trainer: LocalTrainer, cfg: RunConfig, episodes: list[TrainEpisode]) -> dict[str, float]:

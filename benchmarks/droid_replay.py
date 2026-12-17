@@ -156,6 +156,48 @@ class StockLane(Lane):
     _destination_pos_r = ArenaEmbodiment._destination_pos_r
 
 
+def construction_args(parser):
+    choices = parser.add_mutually_exclusive_group()
+    choices.add_argument("--capture-construction", action="store_true", help="save Arena's initial placement for replay")
+    choices.add_argument(
+        "--replay-construction", action="store_true",
+        help="repeat the stock solve and substitute only the recorded initial draw",
+    )
+
+
+def _repeat_draw(sim, builder):
+    """Run the full stock solver and control the otherwise unseeded initial draw."""
+    from dataclasses import replace
+    from unittest.mock import patch
+
+    from isaaclab_arena.environments import relation_solver_interface as interface
+
+    from mrrobo.embodiments.group_layout import construction_pose
+
+    class RepeatPool(interface.PooledObjectPlacer):
+        first = True
+
+        def sample_with_replacement(self, count):
+            draws = super().sample_with_replacement(count)
+            if not self.first:
+                return draws
+            self.first = False
+            assets = {a.name: a for a in self.objects}
+            row = construction_pose(sim.spec, assets, self.num_envs)
+            if count != 1 or row is None or not draws[0].success:
+                raise ValueError(f"Cannot replay a stock construction draw for {sim.spec.task_name}")
+            return [
+                replace(
+                    draws[0],
+                    positions={assets[n]: tuple(xyz) for n, xyz in row["positions"].items()},
+                    orientations={assets[n]: yaw for n, yaw in row["orientations"].items()},
+                )
+            ]
+
+    with patch.object(interface, "PooledObjectPlacer", RepeatPool):
+        return ArenaEmbodiment._build_env_cfg(sim, builder)
+
+
 class StockGroup(GroupSim):
     """Same vector reset and acts. Original Lab control, Fabric and Gym camera paths."""
 
@@ -165,8 +207,11 @@ class StockGroup(GroupSim):
         ArenaEmbodiment._ensure_app(self)
 
     capture_construction = False
+    replay_construction = False
 
     def _build_env_cfg(self, builder):
+        if self.replay_construction:
+            return _repeat_draw(self, builder)
         if not self.capture_construction:
             return ArenaEmbodiment._build_env_cfg(self, builder)
         from mrrobo.embodiments.group_layout import cached_construction
@@ -322,7 +367,7 @@ def main():
     parser.add_argument("--input", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--width", type=int, default=8)
-    parser.add_argument("--capture-construction", action="store_true", help="save Arena's initial placement for replay")
+    construction_args(parser)
     parser.add_argument("--substeps", action="store_true", help="read every 120 Hz physics state during replay")
     parser.add_argument(
         "--profile",
@@ -344,8 +389,8 @@ def main():
         parser.error("profile range should be nonempty and nonnegative")
     if args.check_control and args.mode != "rollout":
         parser.error("--check-control requires rollout")
-    if args.capture_construction and args.mode != "stock":
-        parser.error("--capture-construction requires stock")
+    if (args.capture_construction or args.replay_construction) and args.mode != "stock":
+        parser.error("Construction draw options require stock")
     if args.substeps and args.mode == "record":
         parser.error("--substeps applies to stock and rollout replays")
     if args.tail < 0 or args.width < 1:
@@ -360,6 +405,7 @@ def main():
         cls = StockGroup if args.mode == "stock" else CheckedGroup if args.check_control else GroupSim
         sim = cls(first, args.width)
         sim.capture_construction = args.capture_construction
+        sim.replay_construction = args.replay_construction
     try:
         for task in args.tasks:
             spec = SceneSpec.load(root / task)

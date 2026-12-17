@@ -18,7 +18,13 @@ from unittest.mock import patch
 import httpx
 import numpy as np
 
-from benchmarks.droid_replay import StockGroup, sample_substeps, save, state
+from benchmarks.droid_replay import (
+    StockGroup,
+    construction_args,
+    sample_substeps,
+    save,
+    state,
+)
 from mrrobo.embodiments.group import GroupSim
 from mrrobo.train import worker
 from mrrobo.train.group_worker import run_group
@@ -162,7 +168,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--groups", nargs="+", default=["bench0-g0"])
     parser.add_argument("--width", type=int, default=8)
-    parser.add_argument("--capture-construction", action="store_true", help="save Arena's initial placement for replay")
+    construction_args(parser)
     parser.add_argument("--substeps", action="store_true", help="read every 120 Hz physics state during replay")
     parser.add_argument(
         "--limit-to-recording", action="store_true", help="cap each replay at its own recorded number of policy calls"
@@ -170,8 +176,8 @@ def main():
     args = parser.parse_args()
     if args.width < 1:
         parser.error("positive width required")
-    if args.capture_construction and args.mode != "stock":
-        parser.error("--capture-construction requires stock")
+    if (args.capture_construction or args.replay_construction) and args.mode != "stock":
+        parser.error("Construction draw options require stock")
     args.out.mkdir(parents=True, exist_ok=False)
     sim = None
     try:
@@ -181,6 +187,7 @@ def main():
                 cls = Stock if args.mode == "stock" else Rollout
                 sim = cls(Path(jobs[0]["task_dir"]), args.width)
                 sim.capture_construction = args.capture_construction
+                sim.replay_construction = args.replay_construction
                 sim.substeps = args.substeps
             replay(sim, jobs, replies, args.out)
     except BaseException:

@@ -117,11 +117,13 @@ def configure(args):
     if args.sim_mps is not None:
         workers = replace(workers, sim_mps=args.sim_mps)
     sampling = cfg.sampling
-    if args.table:
+    table = args.table or args.table_local
+    if table:
         from mrrobo.proxy.draft import check_table
 
-        check_table(args.table, cfg.model.base_model, cfg.model.revision)
-        sampling = replace(sampling, prompt_lookup_backend="table", prompt_lookup_table=str(args.table.resolve()))
+        check_table(table, cfg.model.base_model, cfg.model.revision)
+        backend = "table_local" if args.table_local else "table"
+        sampling = replace(sampling, prompt_lookup_backend=backend, prompt_lookup_table=str(table.resolve()))
     elif args.ngram_gpu:
         sampling = replace(sampling, prompt_lookup_backend="ngram_gpu", prompt_lookup_table=None)
     if args.lookup is not None:
@@ -170,6 +172,7 @@ def main():
     parser.add_argument("--host-kv", type=int, help="GiB of host memory for evicted prefix blocks")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--table", type=Path, help="drafts from earlier training completions")
+    group.add_argument("--table-local", type=Path, help="combine table drafts with matches in each request")
     group.add_argument("--ngram-gpu", action="store_true", help="switch back to GPU prompt lookup")
     print(configure(parser.parse_args()))
 

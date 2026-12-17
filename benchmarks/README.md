@@ -108,6 +108,14 @@ and log probabilities are saved. `step020/` identifies the policy that collected
 the batch for update 21. Use `--ngram-gpu` for local prompt lookup or `--lookup 0`
 to disable drafting.
 
+To combine the table with repeated arguments from the same request, use
+`--table-local "$run/draft.jsonl"` in the continuation command or
+`--lookup-backend table_local --table "$run/draft.jsonl"` in a replay.
+The GPU searches for suffixes of 4 to 16 tokens up to 4,096 positions
+back. A local suffix within two tokens of the table match takes priority.
+The entire proposed span must already exist in the current request.
+The same target policy verifies both sources of drafts.
+
 ```sh
 "$LEARNER" benchmarks/build_draft_table.py "$run" --prefix step020/ --out "$run/draft.jsonl"
 cfg=$("$LEARNER" benchmarks/continue_grpo.py "$run" --until 22 \

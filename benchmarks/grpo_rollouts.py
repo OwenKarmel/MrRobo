@@ -121,7 +121,7 @@ if __name__ == "__main__":
     parser.add_argument("--sim-gpu", type=int, default=1)
     parser.add_argument("--memory", type=float)
     parser.add_argument("--lookup", type=int, help="n-gram speculative tokens, 0 disables")
-    parser.add_argument("--lookup-backend", choices=["ngram", "ngram_gpu", "table"])
+    parser.add_argument("--lookup-backend", choices=["ngram", "ngram_gpu", "table", "table_local"])
     parser.add_argument("--table")
     parser.add_argument("--batched-tokens", type=int)
     parser.add_argument("--host-kv", type=int, help="GiB of host memory for evicted prefix blocks")

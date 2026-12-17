@@ -172,7 +172,7 @@ if __name__ == "__main__":
     parser.add_argument("--turns", type=int, default=10)
     parser.add_argument("--log-every", type=int, default=0, help="report progress every N calls, including warm-up")
     parser.add_argument("--lookup", type=int, default=0)
-    parser.add_argument("--lookup-backend", choices=["ngram", "ngram_gpu", "table"], default="ngram")
+    parser.add_argument("--lookup-backend", choices=["ngram", "ngram_gpu", "table", "table_local"], default="ngram")
     parser.add_argument("--table")
     parser.add_argument("--memory", type=float, default=0.86)
     parser.add_argument("--batched-tokens", type=int)

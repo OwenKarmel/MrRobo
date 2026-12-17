@@ -55,9 +55,10 @@ def test_reject_damaged_or_mismatched_tables(tmp_path, entries):
         load_proposer(tmp_path, entries)
 
 
-def test_table_needs_a_path():
+@pytest.mark.parametrize("backend", ["table", "table_local"])
+def test_table_needs_a_path(backend):
     with pytest.raises(ValueError, match="prompt_lookup_table"):
-        SamplingConfig(prompt_lookup_tokens=2, prompt_lookup_backend="table")
+        SamplingConfig(prompt_lookup_tokens=2, prompt_lookup_backend=backend)
 
 
 def test_gpu_table_preserves_batch_mapping_and_resolves_collisions(tmp_path):
@@ -89,3 +90,31 @@ def test_gpu_table_preserves_batch_mapping_and_resolves_collisions(tmp_path):
             proposal = proposer._draft(history, min(proposer.k, proposer.limit - end)) if active[i] else []
             expected.append(proposal + [previous[row]] * (proposer.k - len(proposal)))
         np.testing.assert_array_equal(output.cpu().numpy(), expected)
+
+
+def test_gpu_recent_matches_are_request_local_and_bounded(tmp_path):
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    from mrrobo.proxy.draft_lookup import DraftLookup
+
+    proposer = load_proposer(tmp_path, [(4, 5), (5, 6), (6, 7), (7, 8)])
+    proposer.limit = 24
+    lookup = DraftLookup(proposer, "cuda", local=True)
+    ids = np.zeros((7, proposer.limit), dtype=np.int32)
+    history = [1, 2, 3, 4, 8, 9, 10, 11, 1, 2, 3, 4, 20, 21, 22, 23, 1, 2, 3, 4]
+    ids[:, :20] = history
+    ids[1, 12] = 64
+    ids[2, 13] = -1
+    ids[3, 8] = 50
+    ids[4, 18:22] = [1, 2, 3, 4]
+    lengths = [20, 20, 20, 20, 22, 20, 4]
+    previous = [4] * len(lengths)
+    order = [5, 1, 3, 2, 4, 0, 6]
+    active = [0, 1, 1, 1, 1, 1, 1]
+    output = torch.empty((len(order), proposer.k), device="cuda", dtype=torch.int32)
+    lookup.fill(*(torch.as_tensor(x, device="cuda") for x in (ids, lengths, active, order, previous)), output)
+    assert output.tolist() == [
+        [4] * 4, [5, 6, 7, 8], [8, 9, 10, 11], [5, 6, 7, 8],
+        [20, 21, 4, 4], [20, 21, 22, 23], [5, 6, 7, 8],
+    ]

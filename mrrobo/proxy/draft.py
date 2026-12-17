@@ -23,7 +23,7 @@ class ToolCallProposer:
     def __init__(self, vllm_config):
         self.k = vllm_config.speculative_config.num_speculative_tokens
         self.limit = vllm_config.model_config.max_model_len
-        vocab = vllm_config.model_config.get_vocab_size()
+        self.vocab = vllm_config.model_config.get_vocab_size()
         path = Path(vllm_config.additional_config["mrrobo_lookup_table"])
         self.table = {}
         with path.open() as f:
@@ -36,7 +36,7 @@ class ToolCallProposer:
                 if (
                     not isinstance(ids, list)
                     or not 2 <= len(ids) <= self.window + 1
-                    or any(type(i) is not int or not 0 <= i < vocab for i in ids)
+                    or any(type(i) is not int or not 0 <= i < self.vocab for i in ids)
                 ):
                     raise ValueError("Invalid draft entry")
                 self.table[tuple(ids[:-1])] = ids[-1]

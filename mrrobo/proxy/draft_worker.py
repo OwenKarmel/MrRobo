@@ -14,7 +14,8 @@ from mrrobo.proxy.draft_lookup import DraftLookup
 class _TableSpeculator(NgramGPUSpeculator):
     def __init__(self, config, device, states):
         super().__init__(config, device, states)
-        self.lookup = DraftLookup(ToolCallProposer(config), device)
+        local = config.additional_config.get("mrrobo_local_drafts", False)
+        self.lookup = DraftLookup(ToolCallProposer(config), device, local=local)
 
     def propose(
         self, input_batch, attn_metadata, slot_mappings, last_hidden_states, aux_hidden_states,

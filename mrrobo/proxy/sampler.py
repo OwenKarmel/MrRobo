@@ -98,7 +98,7 @@ class LocalVLLMSampler:
         self.offloading = kv_offload_gib > 0
         if self.offloading:
             options.update(kv_offloading_size=kv_offload_gib, kv_offloading_backend="native")
-        if prompt_lookup_tokens and prompt_lookup_backend == "table":
+        if prompt_lookup_tokens and prompt_lookup_backend in ("table", "table_local"):
             from mrrobo.proxy.draft import check_table
 
             if not prompt_lookup_table:
@@ -106,6 +106,8 @@ class LocalVLLMSampler:
             path = Path(prompt_lookup_table).expanduser().resolve()
             check_table(path, model, revision)
             options["additional_config"] = {"mrrobo_lookup_table": str(path)}
+            if prompt_lookup_backend == "table_local":
+                options["additional_config"]["mrrobo_local_drafts"] = True
             # Keep the V2 GPU verifier and recurrent state updates. The
             # custom_class proposer forces a different model runner.
             options["worker_cls"] = "mrrobo.proxy.draft_worker.DraftWorker"

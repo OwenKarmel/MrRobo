@@ -42,7 +42,7 @@ class SamplingConfig:
     """vLLM's concurrent-sequence cap (None: vLLM's default); lower it with a small memory share."""
     prompt_lookup_tokens: int = 0
     """Number of n-gram draft tokens for exact rejection sampling by the policy. Zero disables it."""
-    prompt_lookup_backend: Literal["ngram", "ngram_gpu", "table"] = "ngram"
+    prompt_lookup_backend: Literal["ngram", "ngram_gpu", "table", "table_local"] = "ngram"
     """Search the active prompt or a table of continuations from earlier policy outputs."""
     prompt_lookup_table: str | None = None
     """Local JSONL file from benchmarks/build_draft_table.py for the table backend."""
@@ -59,9 +59,10 @@ class SamplingConfig:
             raise ValueError("sampling.kv_offload_gib must be a nonnegative integer")
         if type(self.prompt_lookup_tokens) is not int or self.prompt_lookup_tokens < 0:
             raise ValueError("sampling.prompt_lookup_tokens must be a nonnegative integer")
-        if self.prompt_lookup_backend not in ("ngram", "ngram_gpu", "table"):
-            raise ValueError("sampling.prompt_lookup_backend must be ngram, ngram_gpu or table")
-        if self.prompt_lookup_tokens and self.prompt_lookup_backend == "table" and not self.prompt_lookup_table:
+        if self.prompt_lookup_backend not in ("ngram", "ngram_gpu", "table", "table_local"):
+            raise ValueError("sampling.prompt_lookup_backend must be ngram, ngram_gpu, table or table_local")
+        table = self.prompt_lookup_backend in ("table", "table_local")
+        if self.prompt_lookup_tokens and table and not self.prompt_lookup_table:
             raise ValueError("sampling.prompt_lookup_table is required for table drafts")
         if self.max_num_batched_tokens is not None and (
             type(self.max_num_batched_tokens) is not int or self.max_num_batched_tokens < 1

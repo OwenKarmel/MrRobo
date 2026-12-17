@@ -49,13 +49,17 @@ def fit(sequences, window, minimum):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
-    parser.add_argument("--prefix", required=True, help="episode key prefix, for example step020/")
+    parser.add_argument("--prefix", required=True, action="append", help="training episode key prefix. Repeat to pool steps.")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--window", type=int, default=16)
     parser.add_argument("--min-count", type=int, default=2)
     args = parser.parse_args()
     cfg = load_config(args.run / "config.yaml")
-    sequences = list(completions(args.run, args.prefix))
+    if not all(args.prefix):
+        parser.error("each training prefix must be nonempty")
+    # One sorted pass preserves tie breaking and counts a completion only
+    # once if two prefixes overlap.
+    sequences = list(completions(args.run, tuple(args.prefix)))
     entries = fit(sequences, args.window, args.min_count)
     if not entries:
         parser.error("no qualifying sampled tokens")

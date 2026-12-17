@@ -33,6 +33,9 @@ def test_only_sampled_completions_are_counted(tmp_path):
     )
     assert not list(completions(tmp_path, "other/"))
     seqs = list(completions(tmp_path, "step020/"))
+    assert list(completions(tmp_path, ("step019/", "step020/"))) == seqs
+    assert list(completions(tmp_path, ("step02", "step020/"))) == seqs
+    assert not list(completions(tmp_path, ("step019/", "step021/")))
     assert seqs == [[1, 2, 3]] * 2
     assert set(fit(seqs, 3, 2)) == {(1, 2), (2, 3), (1, 2, 3)}
     assert not fit(seqs, 3, 3)

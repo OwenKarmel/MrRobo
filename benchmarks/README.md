@@ -159,6 +159,11 @@ and log probabilities are saved. `step020/` identifies the policy that collected
 the batch for update 21. Use `--ngram-gpu` for local prompt lookup or `--lookup 0`
 to disable drafting.
 
+To rebuild a table from a fixed pool of earlier batches, repeat the
+`--prefix` argument with the complete episode prefix for each, for
+example `--prefix step020/ --prefix step021/`. Each completion counts
+once. A broad prefix can accidentally include later training rounds.
+
 To combine the table with repeated arguments from the same request, use
 `--table-local "$run/draft.jsonl"` in the continuation command or
 `--lookup-backend table_local --table "$run/draft.jsonl"` in a replay.

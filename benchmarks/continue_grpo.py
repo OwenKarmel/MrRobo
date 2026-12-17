@@ -135,6 +135,8 @@ def configure(args):
     train = replace(cfg.train, steps=args.until)
     if args.fused_delta_inputs is not None:
         train = replace(train, fused_delta_inputs=args.fused_delta_inputs)
+    if args.fused_delta_carry is not None:
+        train = replace(train, fused_delta_carry=args.fused_delta_carry)
     if args.fused_lora_output is not None:
         train = replace(train, fused_lora_output=args.fused_lora_output)
     if args.fused_qwen_layers is not None:
@@ -160,6 +162,7 @@ def main():
     parser.add_argument("--longest-first", action=argparse.BooleanOptionalAction)
     parser.add_argument("--sim-mps", action=argparse.BooleanOptionalAction)
     parser.add_argument("--fused-delta-inputs", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--fused-delta-carry", action=argparse.BooleanOptionalAction)
     parser.add_argument("--fused-lora-output", action=argparse.BooleanOptionalAction)
     parser.add_argument("--fused-qwen-layers", action=argparse.BooleanOptionalAction)
     parser.add_argument("--max-logprob-gap", type=float, help="abort before AdamW if any absolute log ratio exceeds this")

@@ -31,6 +31,7 @@ def cpu_trainer():
     trainer.optimizer = torch.optim.SGD(trainer.model.parameters(), lr=0.5)
     trainer.torch_delta_scan = False
     trainer.fused_delta_inputs = False
+    trainer.fused_delta_carry = False
     trainer.max_logprob_gap = None
     trainer.inplace_lora = False
     trainer.fused_lora_output = False

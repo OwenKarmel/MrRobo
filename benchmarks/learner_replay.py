@@ -46,6 +46,7 @@ def benchmark(args):
         workers=replace(cfg.workers, gradient_gpu=args.replica),
         train=replace(
             cfg.train, torch_delta_scan=args.scan, fused_delta_inputs=args.fused_delta_inputs,
+            fused_delta_carry=args.fused_delta_carry,
             inplace_lora=args.inplace_lora, fused_lora_output=args.fused_lora_output,
             fused_qwen_layers=args.fused_qwen_layers, offload_activations=args.offload,
         ),
@@ -102,6 +103,7 @@ if __name__ == "__main__":
     parser.add_argument("--replica", type=int, help="optional second GPU")
     parser.add_argument("--scan", action="store_true")
     parser.add_argument("--fused-delta-inputs", action="store_true", help="fuse FP32 scan preparation on CUDA")
+    parser.add_argument("--fused-delta-carry", action="store_true", help="fuse FP32 state propagation on Ada")
     parser.add_argument("--inplace-lora", action="store_true")
     parser.add_argument("--fused-lora-output", action="store_true")
     parser.add_argument("--fused-qwen-layers", action="store_true")

@@ -79,6 +79,7 @@ class LocalTrainer:
         init_adapter: str | None = None,
         torch_delta_scan: bool = False,
         fused_delta_inputs: bool = False,
+        fused_delta_carry: bool = False,
         max_logprob_gap: float | None = None,
         inplace_lora: bool = False,
         fused_lora_output: bool = False,
@@ -93,6 +94,7 @@ class LocalTrainer:
         self.device = device
         self.torch_delta_scan = torch_delta_scan
         self.fused_delta_inputs = fused_delta_inputs
+        self.fused_delta_carry = fused_delta_carry
         self.max_logprob_gap = max_logprob_gap
         self.inplace_lora = inplace_lora
         self.fused_lora_output = fused_lora_output
@@ -183,10 +185,15 @@ class LocalTrainer:
             offload_activations,
         )
 
-        with (use_torch_scan(self.torch_delta_scan, self.model, fused_inputs=self.fused_delta_inputs),
-              inplace_lora(self.inplace_lora, self.model, fused_output=self.fused_lora_output),
-              frozen_qwen_layers(self.fused_qwen_layers, self.model),
-              offload_activations(self.offload_activations)):
+        with (
+            use_torch_scan(
+                self.torch_delta_scan, self.model,
+                fused_inputs=self.fused_delta_inputs, fused_carry=self.fused_delta_carry,
+            ),
+            inplace_lora(self.inplace_lora, self.model, fused_output=self.fused_lora_output),
+            frozen_qwen_layers(self.fused_qwen_layers, self.model),
+            offload_activations(self.offload_activations),
+        ):
             return self._accumulate(episodes, step_tokens, ratio_clip, loss_kind, cispo_max_ratio)
 
     def _accumulate(
@@ -337,6 +344,7 @@ def make_trainer(cfg: Any, learning_rate: float | None = None, init_adapter: str
         gradient_checkpointing=cfg.train.gradient_checkpointing,
         torch_delta_scan=cfg.train.torch_delta_scan,
         fused_delta_inputs=cfg.train.fused_delta_inputs,
+        fused_delta_carry=cfg.train.fused_delta_carry,
         max_logprob_gap=cfg.train.max_logprob_gap,
         inplace_lora=cfg.train.inplace_lora,
         fused_lora_output=cfg.train.fused_lora_output,

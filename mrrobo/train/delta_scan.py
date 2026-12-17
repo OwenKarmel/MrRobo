@@ -23,20 +23,29 @@ class _ChunkRecurrence(torch.autograd.Function):
     """
 
     @staticmethod
-    def forward(ctx, values, reads, query, attention, factor, key, initial):
+    def forward(ctx, values, reads, query, attention, factor, key, initial, fused_carry=False):
         batch, heads, chunks, rows, dim = values.shape
         first = initial.flatten(0, 1)
         states = first.new_empty((batch * heads, chunks, first.shape[1], dim))
         updates = first.new_empty((batch * heads, chunks, rows, dim))
         last = torch.empty_like(first)
-        h, u = states.unbind(1), updates.unbind(1)
-        v, w, g, k = (x.flatten(0, 1).unbind(1) for x in (values, reads, factor, key))
-        h[0].copy_(first)
-        for i in range(chunks):
-            torch.baddbmm(v[i], w[i], h[i], alpha=-1, out=u[i])
-            dest = h[i + 1] if i + 1 < chunks else last
-            torch.mul(h[i], g[i], out=dest)
-            torch.baddbmm(dest, k[i].mT, u[i], out=dest)
+        ctx.propagate = None
+        if fused_carry and values.is_cuda and torch.version.cuda:
+            from mrrobo.train.delta_carry import propagate, supports
+
+            if supports(values, reads, key, factor, initial):
+                ctx.propagate = propagate
+        if ctx.propagate is not None:
+            ctx.propagate(reads, key, factor, first, states, updates, last, values=values)
+        else:
+            h, u = states.unbind(1), updates.unbind(1)
+            v, w, g, k = (x.flatten(0, 1).unbind(1) for x in (values, reads, factor, key))
+            h[0].copy_(first)
+            for i in range(chunks):
+                torch.baddbmm(v[i], w[i], h[i], alpha=-1, out=u[i])
+                dest = h[i + 1] if i + 1 < chunks else last
+                torch.mul(h[i], g[i], out=dest)
+                torch.baddbmm(dest, k[i].mT, u[i], out=dest)
         out = torch.bmm(query.flatten(0, 2), states.flatten(0, 1))
         torch.baddbmm(out, attention.flatten(0, 2), updates.flatten(0, 1), out=out)
         states, updates = (x.unflatten(0, (batch, heads)) for x in (states, updates))
@@ -56,28 +65,34 @@ class _ChunkRecurrence(torch.autograd.Function):
         # These two tensors start with the contributions of Y alone.
         dv = attention.mT @ dy
         dh = query.mT @ dy
-        du, local, w, g, k = (x.flatten(0, 1).unbind(1) for x in (dv, dh, reads, factor, key))
-        carry = dlast.flatten(0, 1)
-        for i in reversed(range(chunks)):
-            # Reverse H_next, then U. Reuse the consumed local gradient
-            # slot to store dH_next for the batched K and g products.
-            torch.baddbmm(du[i], k[i], carry, out=du[i])
-            prev = carry * g[i]
-            prev.add_(local[i])
-            torch.baddbmm(prev, w[i].mT, du[i], alpha=-1, out=prev)
-            local[i].copy_(carry)
-            carry = prev
+        # Reverse H_next, then U. Reuse the consumed local gradient
+        # slot to store dH_next for the batched K and g products.
+        if ctx.propagate is not None:
+            carry = dlast.new_empty((batch * heads, *dlast.shape[-2:]))
+            ctx.propagate(reads, key, factor, dlast.contiguous(), dh, dv, carry)
+        else:
+            du, local, w, g, k = (x.flatten(0, 1).unbind(1) for x in (dv, dh, reads, factor, key))
+            carry = dlast.flatten(0, 1)
+            for i in reversed(range(chunks)):
+                torch.baddbmm(du[i], k[i], carry, out=du[i])
+                prev = carry * g[i]
+                prev.add_(local[i])
+                torch.baddbmm(prev, w[i].mT, du[i], alpha=-1, out=prev)
+                local[i].copy_(carry)
+                carry = prev
+            del local
         # Bound the temporary for the factor reduction on 20k+ token sequences.
         dg = torch.cat(
             [(a * b).sum((-1, -2), keepdim=True) for a, b in zip(dh.split(32, 2), states.split(32, 2), strict=True)],
             dim=2,
         )
         dk = updates @ dh.mT
-        del local, dh
+        del dh
         dw = (dv @ states.mT).neg_()
         dq = dy @ states.mT
         da = dy @ updates.mT
-        return dv, dw, dq, da, dg, dk, carry.unflatten(0, (batch, heads))
+        grads = dv, dw, dq, da, dg, dk, carry.unflatten(0, (batch, heads))
+        return (*grads, None) if len(ctx.needs_input_grad) == 8 else grads
 
 
 def torch_delta_scan(
@@ -93,6 +108,7 @@ def torch_delta_scan(
     *,
     cu_seqlens=None,
     fused_inputs=False,
+    fused_carry=False,
     **kwargs,
 ):
     """Operate on a single unpadded sequence per batch element, as in LocalTrainer."""
@@ -133,14 +149,14 @@ def torch_delta_scan(
     k = k * (cumulative[..., -1:] - cumulative).exp().unsqueeze(-1)
     factor = cumulative[..., -1].exp()[..., None, None]
 
-    out, state = _ChunkRecurrence.apply(values, reads, q, attention, factor, k, state)
+    out, state = _ChunkRecurrence.apply(values, reads, q, attention, factor, k, state, fused_carry)
     out = out.reshape(batch, heads, -1, dim)[:, :, :length]
     out = out.transpose(1, 2).to(query.dtype, memory_format=torch.contiguous_format)
     return out, state if output_final_state else None
 
 
 @contextmanager
-def use_torch_scan(enabled, model, *, fused_inputs=False):
+def use_torch_scan(enabled, model, *, fused_inputs=False, fused_carry=False):
     """Scope the Transformers function override to the synchronous accumulation phase.
 
     Activation checkpointing recomputes layers during backward. Both passes need
@@ -149,6 +165,8 @@ def use_torch_scan(enabled, model, *, fused_inputs=False):
     if not enabled:
         if fused_inputs:
             raise ValueError("train.fused_delta_inputs requires train.torch_delta_scan")
+        if fused_carry:
+            raise ValueError("train.fused_delta_carry requires train.torch_delta_scan")
         yield
         return
     from transformers.models.qwen3_5 import modeling_qwen3_5
@@ -157,7 +175,8 @@ def use_torch_scan(enabled, model, *, fused_inputs=False):
         raise ValueError("train.torch_delta_scan requires Qwen3.5")
     original = modeling_qwen3_5.torch_chunk_gated_delta_rule
     modeling_qwen3_5.torch_chunk_gated_delta_rule = (
-        partial(torch_delta_scan, fused_inputs=True) if fused_inputs else torch_delta_scan
+        partial(torch_delta_scan, fused_inputs=fused_inputs, fused_carry=fused_carry)
+        if fused_inputs or fused_carry else torch_delta_scan
     )
     try:
         yield

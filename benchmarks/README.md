@@ -66,6 +66,14 @@ on the intended GPU before using it. The tests compare the complete scan,
 final state and gradients at zero tolerance. `--no-fused-delta-inputs`
 keeps the PyTorch input operations for comparison.
 
+`--fused-delta-carry` uses one CUDA program per head and column tile to
+advance the FP32 state through all chunks in order. The reverse scan walks
+the same chunks backwards. The triangular solves, batched readouts and
+gradient reductions stay in PyTorch. This optional path requires
+`train.torch_delta_scan` and specializes the 32-head, 128-wide layout on Ada.
+Other layouts use the regular loop. `tests/test_delta_carry.py` checks
+the final state, readout and all input gradients at zero tolerance.
+
 With unit-scale FP32 rank-32 adapters, `--fused-lora-output` combines the
 second LoRA matrix product with the BF16 projection write. The product
 accumulates in FP32 before adding the base projection. Unsupported dimensions
@@ -104,7 +112,7 @@ to disable drafting.
 "$LEARNER" benchmarks/build_draft_table.py "$run" --prefix step020/ --out "$run/draft.jsonl"
 cfg=$("$LEARNER" benchmarks/continue_grpo.py "$run" --until 22 \
     --table "$run/draft.jsonl" --lookup 10 --sim-mps \
-    --fused-delta-inputs --fused-lora-output --fused-qwen-layers | tail -1)
+    --fused-delta-inputs --fused-delta-carry --fused-lora-output --fused-qwen-layers | tail -1)
 "$LEARNER" -m mrrobo.cli droid grpo "$cfg"
 "$LEARNER" benchmarks/audit_grpo.py "$cfg"
 ```

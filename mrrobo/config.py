@@ -112,6 +112,8 @@ class TrainConfig:
     """Qwen3.5 training only. Use FP32 chunk math with linear-memory autograd for the scan."""
     fused_delta_inputs: bool = False
     """Prepare the normalized inputs of torch_delta_scan with Triton on Qwen3.5-4B CUDA BF16 episodes."""
+    fused_delta_carry: bool = False
+    """Keep the FP32 Qwen3.5-4B state in registers across chunks during the Ada forward and reverse scans."""
     max_logprob_gap: float | None = None
     """Optional on-policy check before GRPO updates. Bound the absolute log ratio for every sampled token."""
     inplace_lora: bool = False
@@ -157,6 +159,8 @@ class TrainConfig:
     def __post_init__(self):
         if self.fused_delta_inputs and not self.torch_delta_scan:
             raise ValueError("train.fused_delta_inputs requires train.torch_delta_scan")
+        if self.fused_delta_carry and not self.torch_delta_scan:
+            raise ValueError("train.fused_delta_carry requires train.torch_delta_scan")
         if self.fused_lora_output and not self.inplace_lora:
             raise ValueError("train.fused_lora_output requires train.inplace_lora")
         if self.max_logprob_gap is not None and (

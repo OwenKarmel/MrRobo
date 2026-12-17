@@ -110,6 +110,8 @@ def configure(args):
         if args.workers <= 0:
             raise ValueError("Expected at least one worker")
         workers = replace(workers, per_gpu={1: args.workers})
+    if args.worker_python is not None:
+        workers = replace(workers, worker_python=str(args.worker_python.absolute()))
     if args.longest_first is not None:
         workers = replace(workers, longest_first=args.longest_first)
     sampling = cfg.sampling
@@ -149,6 +151,7 @@ def main():
     parser.add_argument("--init-adapter", type=Path, help="step-20 PEFT directory for a new run with fresh AdamW")
     parser.add_argument("--backend", choices=["stock", "graphs", "batched"])
     parser.add_argument("--workers", type=int, help="Isaac processes on GPU 1")
+    parser.add_argument("--worker-python", type=Path, help="Arena Python or interpreter wrapper")
     parser.add_argument("--port", type=int, help="local sampler proxy port")
     parser.add_argument("--longest-first", action=argparse.BooleanOptionalAction)
     parser.add_argument("--fused-delta-inputs", action=argparse.BooleanOptionalAction)

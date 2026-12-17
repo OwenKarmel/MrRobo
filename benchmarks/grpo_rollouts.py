@@ -25,13 +25,14 @@ async def benchmark(args):
         model=replace(cfg.model, init_adapter=str(args.adapter.resolve())),
         train=replace(cfg.train, schedule=None),
     )
-    if args.lanes or args.workers or args.backend or args.longest_first:
+    if args.lanes or args.workers or args.backend or args.longest_first or args.worker_python:
         cfg = replace(
             cfg,
             workers=replace(
                 cfg.workers,
                 rollout_lanes=args.lanes or cfg.workers.rollout_lanes,
                 rollout_backend=args.backend or cfg.workers.rollout_backend,
+                worker_python=str(args.worker_python.absolute()) if args.worker_python else cfg.workers.worker_python,
                 longest_first=args.longest_first or cfg.workers.longest_first,
                 per_gpu={args.sim_gpu: args.workers} if args.workers else cfg.workers.per_gpu,
             ),
@@ -111,6 +112,7 @@ if __name__ == "__main__":
     parser.add_argument("--tasks", nargs="+", default=["banana_in_bowl", "bowl_in_bin", "clutter_pumpkin"])
     parser.add_argument("--seed", type=int, default=100)
     parser.add_argument("--workers", type=int)
+    parser.add_argument("--worker-python", type=Path, help="Arena Python or interpreter wrapper")
     parser.add_argument("--lanes", type=int)
     parser.add_argument("--backend", choices=["stock", "graphs", "batched"])
     parser.add_argument("--longest-first", action="store_true")

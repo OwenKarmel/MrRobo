@@ -26,7 +26,7 @@ export PYTORCH_ALLOC_CONF=expandable_segments:True
     --workers 3 --lanes 1
 "$LEARNER" benchmarks/grpo_rollouts.py --out runs/grouped --adapter "$ADAPTER" \
     --workers 3 --lanes 8 --backend batched --memory 0.92 \
-    --lookup-backend ngram_gpu --lookup 5 --host-kv 32
+    --lookup-backend ngram_gpu --lookup 5 --host-kv 32 --worker-python "$WORKER"
 "$LEARNER" benchmarks/score_policy.py runs/grouped --max-logprob-gap 8
 ```
 
@@ -34,6 +34,19 @@ The benchmark defaults to banana in bowl, bowl in bin and clutter pumpkin
 with seed 100. It times startup separately. Report construction and layout
 cache conditions. Compare scored attempts, useful controls, calls and sampled
 tokens per second. For fixed work, replay the same actions as described below.
+
+### Sharing a simulator GPU
+
+On a dedicated Linux workstation, add `--sim-mps` to either rollout collection
+or continuation to run the Isaac processes through NVIDIA Multi-Process Service.
+This requires `nvidia-smi` and `nvidia-cuda-mps-control` on PATH and full GPUs
+in PCI order. Each active simulation GPU gets a private controller and socket
+directory. Only simulator clients receive its environment. The controller
+persists across worker restarts and closes when the pool stops. Its logs are
+under `workers/mps-g*/`. The option leaves the device compute mode unchanged.
+Use `--no-sim-mps` for an unshared comparison or a machine without MPS.
+Check the controller log for attached workers. Compare a full rollout wave,
+including policy waits and resets. A single process gets little benefit.
 
 ## Continue GRPO
 
@@ -63,7 +76,8 @@ GPU before enabling it. Use `--no-fused-lora-output` to switch back.
 ```sh
 run="$PWD/runs/continuation"
 cfg=$("$LEARNER" benchmarks/continue_grpo.py "$run" --init-adapter "$ADAPTER" \
-    --until 21 --backend batched --longest-first --host-kv 32 --max-logprob-gap 8 | tail -1)
+    --until 21 --backend batched --longest-first --host-kv 32 --max-logprob-gap 8 \
+    --worker-python "$WORKER" | tail -1)
 "$WORKER" benchmarks/prepare_layouts.py "$cfg" --construction-width 8 --include-spares
 "$LEARNER" -m mrrobo.cli droid grpo "$cfg"
 "$LEARNER" benchmarks/audit_grpo.py "$cfg"
@@ -80,7 +94,8 @@ to disable drafting.
 ```sh
 "$LEARNER" benchmarks/build_draft_table.py "$run" --prefix step020/ --out "$run/draft.jsonl"
 cfg=$("$LEARNER" benchmarks/continue_grpo.py "$run" --until 22 \
-    --table "$run/draft.jsonl" --lookup 10 | tail -1)
+    --table "$run/draft.jsonl" --lookup 10 --sim-mps \
+    --fused-delta-inputs --fused-lora-output | tail -1)
 "$LEARNER" -m mrrobo.cli droid grpo "$cfg"
 "$LEARNER" benchmarks/audit_grpo.py "$cfg"
 ```

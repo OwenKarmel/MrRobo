@@ -19,7 +19,7 @@ import random
 import subprocess
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -62,6 +62,8 @@ class WorkerPool:
     def __init__(self, cfg: RunConfig, proxy_url: str, log_dir: Path,
                  on_restart: Any = None, max_restarts: int = 20, *, teacher_only: bool = False):
         self.procs: dict[str, subprocess.Popen] = {}
+        self._controllers = ExitStack()
+        self._mps_env: dict[str, dict[str, str]] = {}
         self._spawn_args: dict[str, tuple[list[str], dict[str, str], Path]] = {}
         self.on_restart = on_restart
         self.max_restarts = max_restarts
@@ -82,10 +84,26 @@ class WorkerPool:
                         cmd = [cmd[0], "-m", "isaac_sim_accelerator", cmd[0], "-u", "-m",
                                "isaac_sim_accelerator.lab", *cmd[1:]]
                 self._spawn_args[wid] = (cmd, env, log_dir / f"{wid}.log")
+        try:
+            if cfg.workers.sim_mps and not teacher_only:
+                from mrrobo.train.sim_mps import controller
+
+                for gpu, count in cfg.workers.per_gpu.items():
+                    if count:
+                        self._mps_env[str(gpu)] = self._controllers.enter_context(controller(gpu, log_dir))
+            for wid in self._spawn_args:
                 self._spawn(wid)
+        except BaseException:
+            self.stop()
+            raise
 
     def _spawn(self, wid: str) -> None:
         cmd, env, log = self._spawn_args[wid]
+        # Keep the original physical index for release_gpu and restarts.
+        # Only MPS clients need the UUID after the server remaps devices.
+        settings = self._mps_env.get(env["CUDA_VISIBLE_DEVICES"])
+        if settings:
+            env = {**env, **settings}
         with open(log, "ab") as out:
             self.procs[wid] = subprocess.Popen(cmd, env=env, stdout=out, stderr=subprocess.STDOUT)
 
@@ -103,7 +121,10 @@ class WorkerPool:
             self._spawn(wid)
 
     def stop(self) -> None:
-        self._stop(list(self.procs))
+        try:
+            self._stop(list(self.procs))
+        finally:
+            self._controllers.close()
 
     def _stop(self, workers: list[str]) -> None:
         for wid in workers:
@@ -115,6 +136,7 @@ class WorkerPool:
             except subprocess.TimeoutExpired:
                 p.kill()
                 p.wait()
+            del self.procs[wid]
 
     @contextmanager
     def release_gpu(self, gpu: int, *, resume: bool = True):
@@ -221,11 +243,15 @@ class RLRun:
         """Proxy, workers, and the starting adapter (``model.init_adapter``) in the sampler."""
         self._build()
         self._server = asyncio.create_task(self._serve())
-        await asyncio.sleep(2)
-        self._pool = WorkerPool(self.cfg, self.proxy_url, self.run_dir / "workers",
-                                on_restart=self.proxy.jobs.release_worker, teacher_only=self.teacher_only)
-        if self.cfg.model.init_adapter and not self.teacher_only:
-            await self.proxy.wake(("init", str(self.cfg.model.init_adapter)))
+        try:
+            await asyncio.sleep(2)
+            self._pool = WorkerPool(self.cfg, self.proxy_url, self.run_dir / "workers",
+                                    on_restart=self.proxy.jobs.release_worker, teacher_only=self.teacher_only)
+            if self.cfg.model.init_adapter and not self.teacher_only:
+                await self.proxy.wake(("init", str(self.cfg.model.init_adapter)))
+        except BaseException:
+            self.stop()
+            raise
 
     def stop(self) -> None:
         if self._pool is not None:

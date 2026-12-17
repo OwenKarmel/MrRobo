@@ -267,6 +267,8 @@ class WorkersConfig:
     """GPU PhysX path for grouped workers. Native options require a matching accelerator build."""
     longest_first: bool = False
     """Queue multi-object DROID jobs first, preserving the plan, group IDs and optimizer order."""
+    sim_mps: bool = False
+    """Use private NVIDIA MPS controllers for the policy's Isaac workers only."""
 
     def __post_init__(self):
         if self.gradient_gpu is not None and (
@@ -279,6 +281,8 @@ class WorkersConfig:
             raise ValueError("workers.rollout_backend must be stock, graphs or batched")
         if self.rollout_backend != "stock" and self.rollout_lanes == 1:
             raise ValueError("Native rollout backends require workers.rollout_lanes > 1")
+        if type(self.sim_mps) is not bool:
+            raise ValueError("workers.sim_mps must be a boolean")
 
 
 @dataclass(frozen=True)

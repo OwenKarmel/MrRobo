@@ -114,6 +114,8 @@ def configure(args):
         workers = replace(workers, worker_python=str(args.worker_python.absolute()))
     if args.longest_first is not None:
         workers = replace(workers, longest_first=args.longest_first)
+    if args.sim_mps is not None:
+        workers = replace(workers, sim_mps=args.sim_mps)
     sampling = cfg.sampling
     if args.table:
         from mrrobo.proxy.draft import check_table
@@ -154,6 +156,7 @@ def main():
     parser.add_argument("--worker-python", type=Path, help="Arena Python or interpreter wrapper")
     parser.add_argument("--port", type=int, help="local sampler proxy port")
     parser.add_argument("--longest-first", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--sim-mps", action=argparse.BooleanOptionalAction)
     parser.add_argument("--fused-delta-inputs", action=argparse.BooleanOptionalAction)
     parser.add_argument("--fused-lora-output", action=argparse.BooleanOptionalAction)
     parser.add_argument("--max-logprob-gap", type=float, help="abort before AdamW if any absolute log ratio exceeds this")

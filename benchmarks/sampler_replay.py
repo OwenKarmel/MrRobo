@@ -79,14 +79,20 @@ async def benchmark(args):
         images = collapse_image_pads(ids, renderer.image_pad_id).count(renderer.image_pad_id)
         t = time.monotonic()
         result = await sampler.sample(
-            ids, ep["images"][:images], max_tokens=cfg.sampling.max_output_tokens, temperature=temperature
+            ids, ep["images"][:images], max_tokens=cfg.sampling.max_output_tokens, temperature=temperature,
+            episode_key=f"{size}/{name}/{ep['meta']['key']}",
         )
         if (
             not result.token_ids
             or len(result.token_ids) != len(result.logprobs)
             or not all(math.isfinite(p) for p in result.logprobs)
         ):
-            raise RuntimeError("Incomplete or nonfinite policy sample")
+            bad = [j for j, p in enumerate(result.logprobs) if not math.isfinite(p)]
+            raise RuntimeError(
+                f"Incomplete or nonfinite sample for {ep['meta']['key']}, turn {turn}, "
+                f"size {size}, finish={result.finish_reason}, prompt={length}, cached={result.cached_prompt_tokens}, "
+                f"tokens={len(result.token_ids)}, logprobs={len(result.logprobs)}, nonfinite positions={bad[:10]}"
+            )
         completed += 1
         if args.log_every and completed % args.log_every == 0:
             print(f"{name} x {size}, {completed} calls in {time.monotonic() - segment_start:.1f} s", flush=True)
@@ -117,6 +123,7 @@ async def benchmark(args):
                 if name not in args.modes:
                     continue
                 completed = 0
+                before_retries = sampler.cache_retries
                 segment_start = time.monotonic()
                 warmup = await asyncio.gather(*(sample(i, turns[0], temp) for i in range(size)))
                 t = time.monotonic()
@@ -137,6 +144,7 @@ async def benchmark(args):
                     "mean": statistics.mean(r["seconds"] for r in rows),
                     "uncached": statistics.mean(r["prompt"] - r["cached"] for r in rows),
                     "truncated": sum(r["finish"] == "length" for r in rows),
+                    "cache_retries": sampler.cache_retries - before_retries,
                 }
                 print(json.dumps(result), flush=True)
                 with (args.out / "metrics.jsonl").open("a") as f:

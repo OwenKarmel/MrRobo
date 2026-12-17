@@ -64,3 +64,67 @@ def test_lookup_sampling_only_when_requested(monkeypatch, backend):
 def test_invalid_host_cache_size(size):
     with pytest.raises(ValueError, match="kv_offload_gib"):
         SamplingConfig(kv_offload_gib=size)
+
+
+@pytest.mark.parametrize("retry", ["finite", "cached", "nan"])
+def test_nonfinite_samples_cannot_enter_an_episode(monkeypatch, retry):
+    calls = []
+
+    async def generate(prompt, params, request_id, lora_request):
+        calls.append((prompt, params, request_id, lora_request))
+        valid = len(calls) == 2 and retry == "finite"
+        value = -0.5 if valid else float("nan")
+        token = len(calls)
+        completion = SimpleNamespace(
+            token_ids=[token], logprobs=[{token: SimpleNamespace(logprob=value)}], finish_reason="stop"
+        )
+        yield SimpleNamespace(
+            prompt_token_ids=[7, 9], outputs=[completion],
+            num_cached_tokens=int(len(calls) == 1 or retry == "cached"),
+        )
+
+    fake = SimpleNamespace(from_engine_args=lambda args: SimpleNamespace(generate=generate))
+    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(AsyncEngineArgs=dict, SamplingParams=dict))
+    monkeypatch.setitem(sys.modules, "vllm.inputs", SimpleNamespace(TokensPrompt=dict))
+    monkeypatch.setitem(sys.modules, "vllm.sampling_params", SimpleNamespace(RequestOutputKind=object))
+    monkeypatch.setitem(sys.modules, "vllm.v1.engine.async_llm", SimpleNamespace(AsyncLLM=fake))
+    sampler = make_sampler(RunConfig("test"), SimpleNamespace(image_pad_id=4, im_end_id=5))
+    sampler._lora = object()
+    request = sampler.sample([7, 9], [], max_tokens=16, temperature=1.0)
+    if retry == "finite":
+        result = asyncio.run(request)
+        assert result.token_ids == [2] and result.logprobs == [-0.5]
+    else:
+        with pytest.raises(FloatingPointError if retry == "nan" else RuntimeError):
+            asyncio.run(request)
+    assert len(calls) == 2 and sampler.cache_retries == 1
+    first, second = calls
+    assert "cache_salt" not in first[0] and second[0].pop("cache_salt")
+    assert second[1].pop("skip_reading_prefix_cache") is True
+    assert first[:2] == second[:2]
+    assert first[2] != second[2] and first[3] is second[3] is sampler._lora
+
+
+def test_prefix_reuse_is_limited_to_one_adapter_and_episode(monkeypatch):
+    calls = []
+
+    async def generate(prompt, params, request_id, lora_request):
+        calls.append(prompt["cache_salt"])
+        completion = SimpleNamespace(
+            token_ids=[3], logprobs=[{3: SimpleNamespace(logprob=-0.2)}], finish_reason="stop"
+        )
+        yield SimpleNamespace(prompt_token_ids=prompt["prompt_token_ids"], outputs=[completion], num_cached_tokens=0)
+
+    fake = SimpleNamespace(from_engine_args=lambda args: SimpleNamespace(generate=generate))
+    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(AsyncEngineArgs=dict, SamplingParams=dict))
+    monkeypatch.setitem(sys.modules, "vllm.inputs", SimpleNamespace(TokensPrompt=dict))
+    monkeypatch.setitem(sys.modules, "vllm.sampling_params", SimpleNamespace(RequestOutputKind=object))
+    monkeypatch.setitem(sys.modules, "vllm.v1.engine.async_llm", SimpleNamespace(AsyncLLM=fake))
+    cfg = RunConfig("test", sampling=SamplingConfig(prompt_lookup_tokens=4))
+    sampler = make_sampler(cfg, SimpleNamespace(image_pad_id=4, im_end_id=5))
+    for name, ep, ids in [("A", "x", [7]), ("A", "y", [7]), ("A", "x", [7, 9]), ("B", "x", [7])]:
+        sampler.adapter_name = name
+        asyncio.run(sampler.sample(ids, [], max_tokens=16, temperature=1.0, episode_key=ep))
+    assert calls[0] == calls[2]
+    assert len(set(calls)) == 3
+    assert sampler.cache_retries == 0

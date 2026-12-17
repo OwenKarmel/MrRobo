@@ -85,6 +85,7 @@ class Proxy:
                 prepared.images,
                 max_tokens=budget,
                 temperature=float(body.get("temperature", self.temperature)),
+                episode_key=prepared.episode.key,
             )
             ids, logprobs, finish, cached = result.token_ids, result.logprobs, result.finish_reason, result.cached_prompt_tokens
             text = self.renderer.decode([t for t in ids if t != self.renderer.im_end_id])

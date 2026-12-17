@@ -62,6 +62,7 @@ async def benchmark(args):
     print("Started sampler and workers in", time.monotonic() - start, flush=True)
     try:
         for i, groups in enumerate(workloads):
+            retries = run.cache_retries
             t0 = time.monotonic()
             records = await run.rollouts(groups, size, f"bench{i}")
             elapsed = time.monotonic() - t0
@@ -89,6 +90,7 @@ async def benchmark(args):
                 "workers": asdict(cfg.workers),
                 "summary": run.summarize(records),
                 "scored_per_hour": scored * 3600 / elapsed,
+                "cache_retries": run.cache_retries - retries,
                 "sampled_tokens_per_sec": sum(e["num_sampled"] for e in episodes) / elapsed,
                 "episodes": episodes,
             }

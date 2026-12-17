@@ -55,7 +55,7 @@ class ScriptedSampler:
     def __init__(self, renderer, texts):
         self.renderer, self.texts, self.prompts = renderer, list(texts), []
 
-    async def sample(self, prompt_ids, images, *, max_tokens, temperature):
+    async def sample(self, prompt_ids, images, *, max_tokens, temperature, episode_key=None):
         from mrrobo.proxy.sampler import SampleResult
 
         self.prompts.append((list(prompt_ids), len(images)))

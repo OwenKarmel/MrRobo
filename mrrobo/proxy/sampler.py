@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import logging
+import math
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,7 +32,8 @@ class Sampler(Protocol):
     adapter_name: str | None
 
     async def sample(
-        self, prompt_ids: list[int], images: list[Image.Image], *, max_tokens: int, temperature: float
+        self, prompt_ids: list[int], images: list[Image.Image], *, max_tokens: int, temperature: float,
+        episode_key: str | None = None,
     ) -> SampleResult: ...
 
     async def load_adapter(self, name: str, path: str) -> None: ...
@@ -132,12 +134,13 @@ class LocalVLLMSampler:
         )
         self.engine = AsyncLLM.from_engine_args(args)
         self.reuse_images = reuse_images
+        self.isolate_prefixes = bool(reuse_images or prompt_lookup_tokens or self.offloading)
         self.image_pad_id = image_pad_id
         self.stop_token_ids = stop_token_ids
         self.adapter_name: str | None = None
         self._lora: Any | None = None
         self._lora_ids = itertools.count(1)
-        self._checked_expansion = False
+        self.cache_retries = 0
 
     async def load_adapter(self, name: str, path: str) -> None:
         from vllm.lora.request import LoRARequest
@@ -159,13 +162,40 @@ class LocalVLLMSampler:
         await self.engine.wake_up()
 
     async def sample(
-        self, prompt_ids: list[int], images: list[Image.Image], *, max_tokens: int, temperature: float
+        self, prompt_ids: list[int], images: list[Image.Image], *, max_tokens: int, temperature: float,
+        episode_key: str | None = None,
     ) -> SampleResult:
+        # Identical starts may later diverge. Retain a growing prefix per
+        # episode, including the recurrent states for speculative decoding.
+        salt = None
+        if self.isolate_prefixes and episode_key is not None:
+            salt = hashlib.sha256(f"{self.adapter_name}/{episode_key}".encode()).hexdigest()
+        # A failed generation can return NaN log probabilities in place of
+        # raising an error. Never feed those tokens to the robot or to GRPO.
+        for fresh in (False, True):
+            result = await self._generate(prompt_ids, images, max_tokens, temperature, fresh, salt)
+            if all(math.isfinite(p) for p in result.logprobs):
+                return result
+            if fresh:
+                break
+            self.cache_retries += 1
+            logger.warning(
+                "Nonfinite policy log probabilities with %d/%d cached tokens. Recomputing the full request.",
+                result.cached_prompt_tokens, len(prompt_ids),
+            )
+        raise FloatingPointError("Nonfinite policy log probabilities after a full prompt recomputation")
+
+    async def _generate(self, prompt_ids, images, max_tokens, temperature, fresh, salt) -> SampleResult:
         from vllm import SamplingParams
         from vllm.inputs import TokensPrompt
         from vllm.sampling_params import RequestOutputKind
 
         prompt: dict[str, Any] = {"prompt_token_ids": collapse_image_pads(prompt_ids, self.image_pad_id)}
+        if fresh:
+            # Use a different namespace for both the GPU and any host blocks.
+            prompt["cache_salt"] = uuid.uuid4().hex
+        elif salt:
+            prompt["cache_salt"] = salt
         if images:
             prompt["multi_modal_data"] = {"image": images}
             if self.reuse_images:
@@ -174,6 +204,7 @@ class LocalVLLMSampler:
             temperature=temperature,
             max_tokens=max_tokens,
             logprobs=0,
+            **({"skip_reading_prefix_cache": True} if fresh else {}),
             **({"output_kind": RequestOutputKind.FINAL_ONLY} if self.reuse_images else {}),
             stop_token_ids=self.stop_token_ids,
             skip_special_tokens=False,
@@ -182,12 +213,13 @@ class LocalVLLMSampler:
         async for out in self.engine.generate(TokensPrompt(**prompt), params, uuid.uuid4().hex, lora_request=self._lora):
             final = out
         assert final is not None
-        if not self._checked_expansion:
-            # The trainer consumes our expanded ids; vLLM must have expanded to the same length.
-            assert len(final.prompt_token_ids) == len(prompt_ids), (
+        if fresh and final.num_cached_tokens:
+            raise RuntimeError("Unexpected prefix reuse on a fresh policy request")
+        # The trainer consumes our expanded IDs. Keep it aligned on every turn.
+        if len(final.prompt_token_ids) != len(prompt_ids):
+            raise ValueError(
                 f"vLLM expanded the prompt to {len(final.prompt_token_ids)} tokens, the renderer to {len(prompt_ids)}"
             )
-            self._checked_expansion = True
         completion = final.outputs[0]
         logprobs = [entry[tok].logprob for tok, entry in zip(completion.token_ids, completion.logprobs, strict=True)]
         return SampleResult(

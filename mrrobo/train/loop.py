@@ -321,6 +321,10 @@ class RLRun:
             metrics.write(json.dumps(row) + "\n")
         logger.info("%s", row)
 
+    @property
+    def cache_retries(self) -> int:
+        return getattr(getattr(self.proxy, "sampler", None), "cache_retries", 0)
+
     @staticmethod
     def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         n = max(len(records), 1)
@@ -386,6 +390,7 @@ class RLRun:
 
         cfg = self.cfg
         t0 = time.monotonic()
+        retries = self.cache_retries
         groups = self._planned_groups(step)
         prestart = self.schedule is not None and cfg.train.prestart_spares and cfg.train.min_kept_groups > 0
         spare_jobs: list[Job] = []
@@ -459,6 +464,7 @@ class RLRun:
             "step": step, **summary, "groups_dropped": dropped, "train_episodes": len(batch),
             "rollout_s": rollout_s, "train_s": done - t1, "step_s": elapsed, "sampler_sleep_s": t1 - sleep_start,
             "infra_errors": (len(groups) + topped_up) * cfg.train.group_size - len(records),
+            "cache_retries": self.cache_retries - retries,
             "episodes_per_hour": len(records) / max(rollout_s, 1e-6) * 3600,
             "scored_per_hour": summary["scored"] / max(rollout_s, 1e-6) * 3600,
             "train_episodes_per_hour": len(batch) / max(elapsed, 1e-6) * 3600,

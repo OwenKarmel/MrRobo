@@ -57,6 +57,7 @@ async def benchmark(args):
     cfg.run_dir.mkdir(parents=True, exist_ok=False)
     (cfg.run_dir / "config.yaml").write_text(dump_config(cfg))
     run = RLRun(cfg)
+    run.proxy.record_responses = args.record_responses
     size = args.size or cfg.train.group_size
     workloads = [[(run._task_path(task), args.seed + trial) for task in args.tasks] for trial in range(args.repeats)]
     start = time.monotonic()
@@ -128,6 +129,7 @@ if __name__ == "__main__":
     parser.add_argument("--seqs", type=int)
     parser.add_argument("--size", type=int)
     parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--record-responses", action="store_true", help="save exact policy responses for physical replay")
     parser.add_argument("--port", type=int)
     logging.basicConfig(level=logging.INFO)
     asyncio.run(benchmark(parser.parse_args()))

@@ -192,7 +192,11 @@ the force test. Any change across the 0.01 N contact threshold still fails the
 check. `force_120hz` counts unique substep samples. Camera checks detect missing,
 blank or frozen streams and report pixel differences separately from motion.
 
-`policy_replay.py` accepts scalar benchmark runs as `--input`. Specify the same
+`policy_replay.py` accepts runs made with `grpo_rollouts.py --record-responses`
+and earlier scalar benchmarks with full wire logs. The optional recording
+writes the exact returned messages and usage in `responses.jsonl` alongside
+each episode without duplicating its image history. Pass the benchmark run
+directory as `--input`. Specify the same
 `--groups bench0-g0 bench0-g1 bench0-g2`, `--limit-to-recording`, `--width 8` and
 `--substeps` in stock and rollout modes. It replays policy responses through
 the real tools and grader. All eight per-attempt files repeat the group's wall

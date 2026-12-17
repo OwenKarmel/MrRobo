@@ -73,6 +73,7 @@ class Episode:
     adapter: str | None = None
     adapters_used: set[str] = field(default_factory=set)
     created: float = field(default_factory=time.time)
+    responses: list[dict[str, Any]] = field(default_factory=list)
 
     def append(self, ids: list[int], mask: int, logprobs: list[float] | None = None) -> None:
         self.token_ids.extend(ids)
@@ -107,6 +108,10 @@ class Episode:
             "turns": [t.__dict__ for t in self.turns],
             **extra,
         }
+        if self.responses:
+            if len(self.responses) != len(self.turns):
+                raise ValueError("Incomplete policy response recording")
+            (out_dir / "responses.jsonl").write_text("".join(json.dumps(x) + "\n" for x in self.responses))
         (out_dir / "episode.json").write_text(json.dumps(meta, indent=2))
         return out_dir
 

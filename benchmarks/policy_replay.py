@@ -1,7 +1,7 @@
 """Replay distinct policy attempts in the same scene with their real Inspect motion planners.
 
-Supply a scalar GRPO benchmark with full wire logs. Replace only the local policy's
-HTTP transport. Run in the Isaac environment. Compare the resulting per-lane traces
+Supply a GRPO benchmark with recorded responses or full wire logs. Replace only the
+policy's HTTP transport. Run in the Isaac environment. Compare the resulting per-lane traces
 with compare_replays.py, including the original episode lengths and camera requests.
 """
 
@@ -88,10 +88,14 @@ def inputs(root, group_id, width, *, limit_to_recording=False):
         if job["group_id"] != group_id:
             continue
         key = job["episode_key"]
-        files = list((root / "eval_logs" / key.replace("/", "__")).glob("wire/*/*/calls.jsonl"))
-        if len(files) != 1:
-            raise ValueError(f"Need one complete scalar wire log for {key}")
-        replies[key] = [json.loads(line)["response"] for line in files[0].read_text().splitlines()]
+        recorded = path.with_name("responses.jsonl")
+        if recorded.is_file():
+            replies[key] = [json.loads(line) for line in recorded.read_text().splitlines()]
+        else:
+            files = list((root / "eval_logs" / key.replace("/", "__")).glob("wire/*/*/calls.jsonl"))
+            if len(files) != 1:
+                raise ValueError(f"Need recorded responses or one complete wire log for {key}")
+            replies[key] = [json.loads(line)["response"] for line in files[0].read_text().splitlines()]
         if len(replies[key]) != len(episode["turns"]) or not replies[key]:
             raise ValueError(f"Incomplete or empty wire log for {key}")
         if limit_to_recording:
@@ -118,7 +122,8 @@ def replay(sim, jobs, replies, out):
                 raise RuntimeError(f"Exhausted the recorded replies for {key}")
             return httpx.Response(200, json=replies[key][i])
 
-        policy._client.inner._http._transport = httpx.MockTransport(respond)
+        client = getattr(policy._client, "inner", policy._client)
+        client._http._transport = httpx.MockTransport(respond)
         return policy
 
     start = time.monotonic()

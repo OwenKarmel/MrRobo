@@ -56,6 +56,7 @@ class Proxy:
         self.temperature = temperature
         self.max_model_len = max_model_len
         self.episodes_dir = episodes_dir
+        self.record_responses = False
         self.image_workers = image_workers
         self.jobs = jobs or JobQueue()
         self.gate = asyncio.Event()
@@ -120,7 +121,7 @@ class Proxy:
             self.sampler.adapter_name,
             trained=teacher is None or bool(teacher.get("train", True)),
         )
-        return {
+        response = {
             "id": f"chatcmpl-{uuid.uuid4().hex}",
             "object": "chat.completion",
             "created": int(time.time()),
@@ -139,6 +140,9 @@ class Proxy:
                 "prompt_tokens_details": {"cached_tokens": cached},
             },
         }
+        if self.record_responses:
+            prepared.episode.responses.append(response)
+        return response
 
     def finish_episode(self, key: str, extra: dict[str, Any]) -> Path | None:
         """Write the episode's token log next to its outcome; None if the model was never called."""

@@ -80,6 +80,7 @@ def test_agent_episode_through_proxy(renderer, tmp_path, compact):
     sampler = ScriptedSampler(renderer, SCRIPT)
     proxy = Proxy(renderer, sampler, max_output_tokens=256, temperature=1.0, max_model_len=16384,
                   episodes_dir=tmp_path / "episodes")
+    proxy.record_responses = compact
     client = TestClient(make_app(proxy))
     key = "w0/ep1"
     policy = LLMAgentPolicy(model="mrrobo", base_url="http://testserver/v1", api_key_env="K", env={"K": key},
@@ -109,4 +110,11 @@ def test_agent_episode_through_proxy(renderer, tmp_path, compact):
     assert int(data["loss_mask"].sum()) == sampled == meta["num_sampled"]
     assert np.allclose(data["sampler_logprobs"][data["loss_mask"] == 1], -0.5)
     assert meta["turns"][0]["well_formed"] is False and meta["turns"][1]["well_formed"] is True
+    recording = path / "responses.jsonl"
+    assert recording.exists() == compact
+    if compact:
+        replies = [json.loads(line) for line in recording.read_text().splitlines()]
+        assert len(replies) == len(meta["turns"])
+        assert [r["usage"]["completion_tokens"] for r in replies] == [x["sampled"] for x in meta["turns"]]
+        assert replies[1]["choices"][0]["message"]["tool_calls"][0]["id"] == "call_1_0"
     assert int((data["token_ids"] == renderer.image_pad_id).sum()) == 64 * meta["num_images"] or meta["num_images"] == 0

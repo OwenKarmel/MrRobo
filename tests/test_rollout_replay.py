@@ -7,6 +7,30 @@ from benchmarks.compare_replays import compare
 from benchmarks.hash_replays import digest
 
 
+def test_policy_replay_accepts_compact_responses_and_checks_recording_length(tmp_path):
+    from benchmarks.policy_replay import inputs
+
+    dest = tmp_path / "episodes" / "a"
+    dest.mkdir(parents=True)
+    job = {"group_id": "g", "episode_key": "g/a", "task_dir": "toy", "seed": 123, "agent": {"call_budget": 50}}
+    (dest / "episode.json").write_text(json.dumps({"job": job, "turns": [{}, {}]}))
+    response = {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+    transcript = dest / "responses.jsonl"
+    line = json.dumps(response) + "\n"
+    transcript.write_text(line)
+    with pytest.raises(ValueError, match="Incomplete"):
+        inputs(tmp_path, "g", 1)
+    transcript.write_text(line * 2)
+    jobs, replies = inputs(tmp_path, "g", 1, limit_to_recording=True)
+    assert replies == {"g/a": [response, response]}
+    assert jobs[0]["agent"]["call_budget"] == 2
+    transcript.unlink()
+    wire = tmp_path / "eval_logs" / "g__a" / "wire" / "run" / "scene"
+    wire.mkdir(parents=True)
+    (wire / "calls.jsonl").write_text((json.dumps({"response": response}) + "\n") * 2)
+    assert inputs(tmp_path, "g", 1) == ([job], replies)
+
+
 def trace(width=1):
     state = {
         "seed": 2,

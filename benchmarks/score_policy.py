@@ -3,12 +3,15 @@
 Pass the output directory of grpo_rollouts.py to score every saved sample.
 For fixed prompts, pass the source run plus --samples pointing at one JSON
 trace from sampler_replay.py. This scores the final turn of each stream.
+For a training batch pass its original --launch YAML and the zero-based
+--policy-step whose adapter sampled the episodes, including any top-ups.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -64,14 +67,28 @@ def summary(delta, clip):
     }
 
 
-def requests(root, samples):
+def training_policy(root, cfg, step):
+    if root.resolve() != cfg.run_dir.resolve() or not cfg.train.start_step <= step < cfg.train.steps:
+        raise ValueError("Wrong run or policy step outside this launch")
+    if step == cfg.train.start_step:
+        return cfg, "init"
+    name = f"step{step:03d}"
+    path = root.resolve() / "adapters" / name
+    if not (path / "adapter_model.safetensors").is_file():
+        raise ValueError(f"Missing {name} adapter. Check whether the previous round applied an update.")
+    return replace(cfg, model=replace(cfg.model, init_adapter=str(path))), name
+
+
+def requests(root, samples, *, step=None, adapter="init"):
     episodes = {}
     for path in sorted((root / "episodes").glob("*/episode.json")):
         meta = json.loads(path.read_text())
+        if step is not None and meta["key"].partition("/")[0] not in (f"step{step:03d}", f"step{step:03d}t"):
+            continue
         if meta["key"] in episodes:
             raise ValueError("Duplicate episode key")
-        if samples is None and meta["adapters_used"] != ["init"]:
-            raise ValueError("Use a rollout benchmark made with one starting adapter")
+        if samples is None and meta["adapters_used"] != [adapter]:
+            raise ValueError(f"Unexpected adapter for {meta['key']}. Expected {adapter}")
         episodes[meta["key"]] = path.parent
     if samples is None:
         for key, path in episodes.items():
@@ -93,17 +110,20 @@ def score(args):
     from mrrobo.train.memory import inplace_lora
 
     root = args.samples.parent if args.samples else args.run
-    cfg = load_config(root / "config.yaml")
+    cfg = load_config(args.launch or root / "config.yaml")
+    adapter = "init"
+    if args.policy_step is not None:
+        cfg, adapter = training_policy(root, cfg, args.policy_step)
     trainer = make_trainer(cfg)
     trainer.model.eval()
     trainer.to_device()
     differences = []
     with (
         torch.no_grad(),
-        use_torch_scan(True, trainer.model),
+        use_torch_scan(True, trainer.model, fused_inputs=args.fused_delta_inputs),
         inplace_lora(True, trainer.model),
     ):
-        for key, n, episode in requests(args.run, args.samples):
+        for key, n, episode in requests(args.run, args.samples, step=args.policy_step, adapter=adapter):
             logp, sampled, _ = trainer._token_logprobs(episode)
             delta = (logp - sampled).cpu().numpy()
             if len(delta) != n:
@@ -128,5 +148,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
     parser.add_argument("--samples", type=Path)
+    parser.add_argument("--launch", type=Path, help="YAML used for this training launch")
+    parser.add_argument("--policy-step", type=int, help="input policy index, e.g. 20 for update 21")
+    parser.add_argument("--fused-delta-inputs", action="store_true")
     parser.add_argument("--max-logprob-gap", type=float, help="fail if any absolute log ratio exceeds this value")
-    score(parser.parse_args())
+    args = parser.parse_args()
+    if (args.launch is None) != (args.policy_step is None) or (args.samples and args.launch):
+        parser.error("Use --launch and --policy-step together for training episodes only")
+    if args.max_logprob_gap is not None and not (0 < args.max_logprob_gap < float("inf")):
+        parser.error("Expected a finite positive log probability limit")
+    score(args)

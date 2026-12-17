@@ -1,7 +1,38 @@
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 
-from benchmarks.score_policy import expand, summary
+from benchmarks.score_policy import expand, requests, summary, training_policy
+from mrrobo.config import RunConfig, TrainConfig
+
+
+def test_training_rescore_checks_policy_step_and_cohort(tmp_path, monkeypatch):
+    cfg = RunConfig(name="training", out_dir=str(tmp_path), train=TrainConfig(start_step=20, steps=22))
+    root = cfg.run_dir
+    assert training_policy(root, cfg, 20) == (cfg, "init")
+    with pytest.raises(ValueError, match="outside this launch"):
+        training_policy(root, cfg, 22)
+    with pytest.raises(ValueError, match="Missing"):
+        training_policy(root, cfg, 21)
+    adapter = root / "adapters" / "step021"
+    adapter.mkdir(parents=True)
+    (adapter / "adapter_model.safetensors").touch()
+    active, name = training_policy(root, cfg, 21)
+    assert Path(active.model.init_adapter) == adapter and name == "step021"
+    for step in ("step020", "step021", "step021t", "step022"):
+        path = root / "episodes" / step
+        path.mkdir(parents=True)
+        (path / "episode.json").write_text(json.dumps({
+            "key": f"{step}/attempt", "adapters_used": ["step021" if step.startswith("step021") else "init"],
+            "num_sampled": 42,
+        }))
+    monkeypatch.setattr("benchmarks.score_policy.load_episode", lambda p: {"meta": json.loads((p / "episode.json").read_text())})
+    rows = list(requests(root, None, step=21, adapter=name))
+    assert [key for key, _, _ in rows] == ["step021/attempt", "step021t/attempt"]
+    with pytest.raises(ValueError, match="Unexpected adapter"):
+        list(requests(root, None, step=21, adapter="init"))
 
 
 def test_rescore_only_replacement_completion():

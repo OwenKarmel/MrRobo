@@ -138,10 +138,15 @@ def torch_delta_scan(
         kb, vb = k * b[..., None], v * b[..., None]
     q, k, kb, vb = (x.reshape(*x.shape[:2], -1, chunk_size, x.shape[-1]) for x in (q, k, kb, vb))
     cumulative = decay.reshape(batch, heads, -1, chunk_size).cumsum(-1)
-    upper = torch.ones(chunk_size, chunk_size, device=q.device, dtype=torch.bool).triu(1)
-    scale = (cumulative[..., None] - cumulative.unsqueeze(-2)).masked_fill(upper, float("-inf")).exp()
-    system = (kb @ k.mT) * scale
-    attention = (q @ k.mT) * scale
+    if fused_inputs and torch.cuda.get_device_capability(q.device) == (8, 9):
+        from mrrobo.train.delta_weights import apply_decay
+
+        system, attention = apply_decay(cumulative, kb @ k.mT, q @ k.mT)
+    else:
+        upper = torch.ones(chunk_size, chunk_size, device=q.device, dtype=torch.bool).triu(1)
+        scale = (cumulative[..., None] - cumulative.unsqueeze(-2)).masked_fill(upper, float("-inf")).exp()
+        system = (kb @ k.mT) * scale
+        attention = (q @ k.mT) * scale
     values = torch.linalg.solve_triangular(system, vb, upper=False, unitriangular=True)
     reads = torch.linalg.solve_triangular(system, kb * cumulative.exp().unsqueeze(-1), upper=False, unitriangular=True)
     state = values.new_zeros((batch, heads, k.shape[-1], dim)) if initial_state is None else initial_state.to(values)

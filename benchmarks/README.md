@@ -86,7 +86,9 @@ and compare log probabilities independently with `benchmarks/score_policy.py`.
 
 On the 4B CUDA learner, pass `--fused-delta-inputs` to `continue_grpo.py` to
 combine the FP32 normalization, padding and beta products in one Triton
-kernel. This requires a single BF16 sequence of up to 32,768 tokens with 32
+kernel. On Ada it also applies the shared causal decay to the system and
+attention matrices, recomputing that factor in backward. This requires a
+single BF16 sequence of up to 32,768 tokens with 32
 value heads of width 128. Run `python -m pytest tests/test_delta_inputs.py`
 on the intended GPU before using it. The tests compare the complete scan,
 final state and gradients at zero tolerance. `--no-fused-delta-inputs`
@@ -110,7 +112,10 @@ GPU before enabling it. Use `--no-fused-lora-output` to switch back.
 On Ada (SM 8.9), `--fused-qwen-layers` combines frozen BF16 RMSNorm for
 the hidden states and the 256-wide attention heads,
 gated RMSNorm, the four-tap depthwise convolution with its SiLU and
-the SiLU product between the trainable MLP projections.
+the SiLU product between the trainable MLP projections. For at most 4,096
+sampled positions with the frozen 4B vocabulary head, it also reuses up to
+2 GiB of BF16 logits in backward. Both paths use the same chunked FP32
+log-normalizers. Check `tests/test_frozen_head.py` on the learner GPU.
 These kernels target single Qwen3.5-4B training episodes. They preserve
 intermediate BF16 rounding and compute first-order input gradients. Other
 architectures, trainable weights and unsupported layouts use the original

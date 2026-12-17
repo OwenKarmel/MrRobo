@@ -159,7 +159,7 @@ class LocalTrainer:
         del inputs["logits_to_keep"]
         hidden = lm.model(**inputs, use_cache=False)[0][0, keep]
         target_ids = ids[0, torch.as_tensor(targets, device=self.device)]
-        token_logp = chunked_token_logprobs(hidden, lm.lm_head, target_ids)
+        token_logp = chunked_token_logprobs(hidden, lm.lm_head, target_ids, fused=self.fused_qwen_layers)
         sampler = torch.as_tensor(ep["sampler_logprobs"][targets], device=self.device)
         ones = torch.ones_like(token_logp)
         return token_logp, sampler, ones
@@ -309,15 +309,25 @@ LOGP_CHUNK = 512
 """Positions per chunk of chunked_token_logprobs: 512 x ~248k vocabulary x fp32 is ~0.5 GB."""
 
 
-def chunked_token_logprobs(hidden: Any, head: Any, target_ids: Any, chunk: int = LOGP_CHUNK) -> Any:
+def chunked_token_logprobs(
+    hidden: Any, head: Any, target_ids: Any, chunk: int = LOGP_CHUNK, *, fused: bool = False,
+) -> Any:
     """``log_softmax(head(hidden).float())`` gathered at ``target_ids``, one chunk of positions at a time.
 
     Same values and gradients as the full computation, but the full-vocabulary logits (and their
     fp32 copy and log-softmax) exist for only ``chunk`` positions at once: each chunk is
-    checkpointed, so backward recomputes its logits instead of keeping them.
+    normally checkpointed. The optional frozen 4B head retains bounded BF16
+    logits and computes their gradient in a single pass.
     """
     import torch
     from torch.utils.checkpoint import checkpoint
+
+    if fused and hidden.is_cuda and torch.version.cuda:
+        from mrrobo.train.frozen_head import project
+
+        result = project(hidden, head, target_ids, chunk)
+        if result is not None:
+            return result
 
     def piece(h: Any, t: Any) -> Any:
         logits = head(h).float()

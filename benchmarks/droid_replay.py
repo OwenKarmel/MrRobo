@@ -10,14 +10,16 @@ from __future__ import annotations
 import argparse
 import json
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 import numpy as np
 
 from mrrobo.embodiments import geometry as geo
 from mrrobo.embodiments.embodiment import ArenaEmbodiment
-from mrrobo.embodiments.group import GroupSim
+from mrrobo.embodiments.group import GroupSim, Lane
 from mrrobo.embodiments.scene_spec import SceneSpec
 from mrrobo.tasks.inspect_task import build_task
 from mrrobo.train.worker import episode_view, make_agent
@@ -149,8 +151,15 @@ def record(sim, spec, seed, out, view):
     )
 
 
+class StockLane(Lane):
+    _box_r = ArenaEmbodiment._box_r
+    _destination_pos_r = ArenaEmbodiment._destination_pos_r
+
+
 class StockGroup(GroupSim):
     """Same vector reset and acts. Original Lab control, Fabric and Gym camera paths."""
+
+    lane_type = StockLane
 
     def _ensure_app(self):
         ArenaEmbodiment._ensure_app(self)
@@ -209,7 +218,35 @@ class CheckedGroup(GroupSim):
         graph.term.apply_actions = check
 
 
-def replay(sim, spec, path, out, profile, tail):
+@contextmanager
+def sample_substeps(sim, enabled):
+    """Optionally sample immediately after every Lab scene update, before terminal resets."""
+    extra = {}
+    if not enabled:
+        yield extra
+        return
+    env = sim._env.unwrapped
+    if env._physics_handles_decimation or env.cfg.decimation != 8 or not np.isclose(env.physics_dt, 1 / 120):
+        raise RuntimeError("Expected DROID control at 15 Hz with eight individual 120 Hz substeps")
+    original = env.scene.update
+    snapshots = []
+
+    def capture(dt):
+        result = original(dt=dt)
+        if dt != env.physics_dt:
+            raise RuntimeError(f"Unexpected scene update dt={dt}")
+        snapshots.append(state(sim, [None] * sim._num_envs))
+        return result
+
+    with patch.object(env.scene, "update", capture):
+        yield extra
+    if len(snapshots) != env.cfg.decimation:
+        raise RuntimeError(f"Expected exactly eight scene updates, saw {len(snapshots)}")
+    for key in snapshots[0].keys() - {"end"}:
+        extra[f"substep_{key}"] = np.stack([s[key] for s in snapshots], axis=1)
+
+
+def replay(sim, spec, path, out, profile, tail, substeps=False):
     trace = np.load(path, allow_pickle=False)
     seed, trial = int(trace["seed"]), int(trace["trial_seed"])
     scene = build_task(spec, [seed]).scenes[0]
@@ -240,8 +277,9 @@ def replay(sim, spec, path, out, profile, tail):
             sim.image(0)
             frames[step] = sim.frames
         # Replay in all lanes. Only compare up to each lane's first terminal step.
-        results = sim.step(dict.fromkeys(range(width), action))
-        samples.append(state(sim, list(results.values())))
+        with sample_substeps(sim, substeps) as extra:
+            results = sim.step(dict.fromkeys(range(width), action))
+        samples.append({**state(sim, list(results.values())), **extra})
         active.difference_update(i for i, r in results.items() if r.terminated or r.truncated)
         if not active:
             break
@@ -276,6 +314,7 @@ def main():
     parser.add_argument("--input", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--width", type=int, default=8)
+    parser.add_argument("--substeps", action="store_true", help="read every 120 Hz physics state during replay")
     parser.add_argument(
         "--profile",
         type=int,
@@ -296,6 +335,8 @@ def main():
         parser.error("profile range should be nonempty and nonnegative")
     if args.check_control and args.mode != "rollout":
         parser.error("--check-control requires rollout")
+    if args.substeps and args.mode == "record":
+        parser.error("--substeps applies to stock and rollout replays")
     if args.tail < 0 or args.width < 1:
         parser.error("width must be positive and tail cannot be negative")
     root = Path("harbor/droid")
@@ -318,7 +359,7 @@ def main():
                 if args.mode == "record":
                     record(sim, spec, seed, out, args.view)
                 else:
-                    replay(sim, spec, args.input / name, out, args.profile, args.tail)
+                    replay(sim, spec, args.input / name, out, args.profile, args.tail, args.substeps)
     except BaseException:
         # Some Kit releases exit directly from app.close(). Preserve the original failure in logs.
         import traceback

@@ -6,6 +6,8 @@ from pathlib import Path
 
 import numpy as np
 
+PHYSICS_FIELDS = ("joint_", "pos_", "vel_", "ang_", "quat_", "force_")
+
 
 def load(path):
     with np.load(path, allow_pickle=False) as trace:
@@ -35,15 +37,21 @@ def trace_fields(run):
     fields = {
         k
         for k in run
-        if k.startswith(("joint_", "pos_", "vel_", "ang_", "quat_", "force_", "subtasks_", "progress_", "rgb_"))
+        if k.startswith((*PHYSICS_FIELDS, "subtasks_", "progress_", "rgb_", "substep_"))
     }
     if not {"joint_pos", "joint_vel"} <= fields or not any(k.startswith("pos_") for k in fields):
         raise ValueError("Missing robot or object state")
+    physics = {k for k in fields if k.startswith(PHYSICS_FIELDS)}
+    substeps = {k.removeprefix("substep_") for k in fields if k.startswith("substep_")}
+    if substeps and substeps != physics:
+        raise ValueError("Missing or unexpected substep fields")
     for k in fields:
         stream = run[k]
-        length = len(frames) if k.startswith("rgb_") else n if k.startswith(("subtasks_", "progress_")) else n + 1
+        length = len(frames) if k.startswith("rgb_") else n if k.startswith(("subtasks_", "progress_", "substep_")) else n + 1
         if stream.shape[:2] != (length, end.shape[1]):
             raise ValueError(f"Incomplete trace {k}")
+        if k.startswith("substep_") and stream.shape[2:] != (8, *run[k.removeprefix("substep_")].shape[2:]):
+            raise ValueError(f"Expected eight 120 Hz samples per action for {k}")
         if k.startswith("rgb_") and (stream.ndim != 5 or stream.shape[-1] != 3 or stream.dtype != np.uint8):
             raise ValueError(f"Invalid camera trace {k}")
     return fields
@@ -103,6 +111,8 @@ def compare(reference, candidate, *, force_atol=0.0, force_rtol=0.0):
         }
         if any(k.startswith("ang_") for k in ref):
             row["max_angular_vel_rad_s"] = 0.0
+        if "substep_joint_pos" in ref:
+            row["substeps"] = 8 * min(stop, n)
         for k in ref:
             if k.startswith("rgb_"):
                 mask = ref["frame_steps"] < stop
@@ -118,14 +128,15 @@ def compare(reference, candidate, *, force_atol=0.0, force_rtol=0.0):
                 row["max_rgb_mae"] = max(row["max_rgb_mae"], float(mae.max()))
                 row["cameras"][k] = {"frames": len(mae), "mean_mae": float(mae.mean())}
                 continue
-            if not k.startswith(("joint_", "pos_", "vel_", "ang_", "quat_", "force_", "subtasks_", "progress_")):
+            if not k.startswith((*PHYSICS_FIELDS, "subtasks_", "progress_", "substep_")):
                 continue
             # Lab replaces poses in the terminal sample with an auto-reset.
             # The grader still consumes flags/progress from that final action.
-            limit = min(stop, n) if k.startswith(("subtasks_", "progress_")) else stop
+            limit = min(stop, n) if k.startswith(("subtasks_", "progress_", "substep_")) else stop
             x, y = ref[k][:limit, j], test[k][:limit, i]
             if x.shape != y.shape or not np.all(np.isfinite(x)) or not np.all(np.isfinite(y)):
                 raise ValueError(f"Invalid trace {k}")
+            k = k.removeprefix("substep_")
             if k.startswith("subtasks_"):
                 row["flag_disagreements"] += int(np.sum(x != y))
                 continue
@@ -201,6 +212,8 @@ def main():
     ]
     mismatches = sum(r["reference_end"] != r["end"] for r in rows)
     print("lanes", len(rows), "different outcomes", mismatches)
+    if "substeps" in rows[0]:
+        print("120 Hz lane substeps", sum(row["substeps"] for row in rows))
     failed = bool(mismatches)
     for key in errors:
         values = np.abs([r[key] for r in rows])

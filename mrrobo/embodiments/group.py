@@ -32,6 +32,8 @@ class Lane(ArenaEmbodiment):
         self.index, self.rpc = index, rpc
         self._log_suffix = f"-lane{index}"
         self.entities = {}
+        self._bounds = {}
+        self._destinations = {}
 
     def reset(self, scene, *, seed=None):
         return self.rpc.call(self.index, "reset", (scene, seed))
@@ -63,6 +65,32 @@ class Lane(ArenaEmbodiment):
             self.entities[name] = p, q, float(np.linalg.norm(vel[self.index])) if vel is not None else 0.0
         return self.entities[name]
 
+    def _box_r(self, name):
+        """A rigid object's rest-frame mesh is immutable. Its pose still updates every step."""
+        local = self._surface_points_local(name)
+        if local is None:
+            return None
+        cached = self._bounds.get(name)
+        if cached is None or cached[0] is not local:
+            cached = self._bounds[name] = local, local.min(axis=0), local.max(axis=0)
+        pos, quat, _ = self._entity_pose_r(name)
+        return geo.Box(pos, quat, cached[1], cached[2])
+
+    def _destination_pos_r(self, goal):
+        """Several goals may use one bin. Recompute its footprint on any pose or mesh change."""
+        if goal.destination_prim is not None:
+            return super()._destination_pos_r(goal)
+        name = goal.destination
+        local = self._surface_points_local(name)
+        pos, quat, _ = self._entity_pose_r(name)
+        if local is None:
+            return pos
+        key = pos.tobytes(), quat.tobytes()
+        cached = self._destinations.get(name)
+        if cached is None or cached[0] is not local or cached[1] != key:
+            cached = self._destinations[name] = local, key, super()._destination_pos_r(goal)
+        return cached[2]
+
     def _success(self, terminated):
         return bool(terminated and self.success)
 
@@ -91,6 +119,8 @@ class Lane(ArenaEmbodiment):
 
 class GroupSim(ArenaEmbodiment):
     """Kit owner. All methods run on the worker main thread, including camera reads."""
+
+    lane_type = Lane
 
     def __init__(self, path: Path, width: int):
         super().__init__(path)
@@ -145,7 +175,7 @@ class GroupSim(ArenaEmbodiment):
         if not 0 < count <= self._num_envs:
             raise ValueError("Invalid number of jobs")
         self.set_scene(spec)
-        self.lanes = [Lane(spec, i, rpc) for i in range(count)]
+        self.lanes = [self.lane_type(spec, i, rpc) for i in range(count)]
         self.frames = None
         self.steps = self.useful = self.renders = 0
         self.sim_s = self.render_s = self.state_s = self.reset_s = 0.0
@@ -232,8 +262,9 @@ class GroupSim(ArenaEmbodiment):
         robot = self._scene()["robot"]
         self.hand = robot.find_bodies(self._amap.body_name)[0][0]
         self.finger = robot.joint_names.index("finger_joint")
+        # The nonprivileged policy and grader only need goal poses. Distractors
+        # still participate in rendering, every physics step and the settle test.
         self.names = {name for g in self.spec.goals for name in (g.object, g.destination) if name}
-        self.names.update(self.spec.distractors)
         self._snapshot(requests)
         for i in requests:
             lane = self.lanes[i]

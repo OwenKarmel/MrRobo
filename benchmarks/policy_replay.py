@@ -18,7 +18,7 @@ from unittest.mock import patch
 import httpx
 import numpy as np
 
-from benchmarks.droid_replay import StockGroup, save, state
+from benchmarks.droid_replay import StockGroup, sample_substeps, save, state
 from mrrobo.embodiments.group import GroupSim
 from mrrobo.train import worker
 from mrrobo.train.group_worker import run_group
@@ -26,6 +26,8 @@ from mrrobo.train.group_worker import run_group
 
 class Record:
     """Copy data on the Kit thread. A lane stops contributing as soon as its policy returns."""
+
+    substeps = False
 
     def reset(self, requests):
         result = super().reset(requests)
@@ -39,12 +41,15 @@ class Record:
     def step(self, requests):
         for i, action in requests.items():
             self.actions[i].append(np.array(action, copy=True))
-        results = super().step(requests)
-        self.record(results)
+        with sample_substeps(self, self.substeps) as extra:
+            results = super().step(requests)
+        self.record(results, extra)
         return results
 
-    def record(self, results):
+    def record(self, results, extra=None):
         all_lanes = state(self, [None] * self._num_envs)
+        if extra:
+            all_lanes.update(extra)
         for i, result in results.items():
             sample = {k: v[i : i + 1] for k, v in all_lanes.items()}
             if result is not None:
@@ -157,6 +162,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--groups", nargs="+", default=["bench0-g0"])
     parser.add_argument("--width", type=int, default=8)
+    parser.add_argument("--substeps", action="store_true", help="read every 120 Hz physics state during replay")
     parser.add_argument(
         "--limit-to-recording", action="store_true", help="cap each replay at its own recorded number of policy calls"
     )
@@ -171,6 +177,7 @@ def main():
             if sim is None:
                 cls = Stock if args.mode == "stock" else Rollout
                 sim = cls(Path(jobs[0]["task_dir"]), args.width)
+                sim.substeps = args.substeps
             replay(sim, jobs, replies, args.out)
     except BaseException:
         traceback.print_exc()

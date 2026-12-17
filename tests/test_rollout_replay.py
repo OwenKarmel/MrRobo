@@ -39,6 +39,28 @@ def test_compare_lanes_end_before_autoreset():
     assert rows[1]["step_delta"] == -1 and rows[1]["end"] == -1
 
 
+def test_compare_every_physics_tick_including_terminal_before_autoreset():
+    ref, test = trace(), trace()
+    for run in (ref, test):
+        for key in ("joint_pos", "joint_vel", "pos_mug", "quat_mug", "force_mug"):
+            run[f"substep_{key}"] = np.repeat(run[key][:-1, :, None], 8, axis=2)
+    test["substep_joint_vel"][0, 0, 4, 1] = 2.5
+    test["substep_pos_mug"][-1, 0, -1, 1] = 0.1
+    test["substep_force_mug"][-1, 0, -1, 0, 1] = 10
+    test["pos_mug"][-1] = 999
+    row = compare(ref, test)[0]
+    assert row["substeps"] == 32
+    assert row["max_joint_vel_rad_s"] == 2.5
+    assert row["max_pos_m"] == 0.1
+    assert row["max_force_n"] == 10 and row["contact_disagreements"] == 1
+    test["substep_pos_mug"] = test["substep_pos_mug"][:, :, :7]
+    with pytest.raises(ValueError, match="eight"):
+        compare(ref, test)
+    del test["substep_pos_mug"]
+    with pytest.raises(ValueError, match="substep fields"):
+        compare(ref, test)
+
+
 def test_reject_incomparable_replays():
     ref, test = trace(), trace(2)
     test["joint_pos"][2, 1, 4] = float("nan")

@@ -57,7 +57,7 @@ def trace_fields(run):
     return fields
 
 
-def compare(reference, candidate, *, force_atol=0.0, force_rtol=0.0):
+def compare(reference, candidate, *, force_atol=0.0, force_rtol=0.0, record_flat=False):
     if any(v < 0 or not np.isfinite(v) for v in (force_atol, force_rtol)):
         raise ValueError("Force tolerances must be finite and nonnegative")
     ref, test = reference, candidate
@@ -128,8 +128,17 @@ def compare(reference, candidate, *, force_atol=0.0, force_rtol=0.0):
                 if not np.array_equal(times, test["frame_steps"][test["frame_steps"] < stop]):
                     raise ValueError("Camera timestamps differ")
                 x, y = ref[k][mask, j], test[k][: len(times), i]
-                if x.shape != y.shape or x.dtype != y.dtype or np.any(y.std((1, 2, 3)) < 1):
+                if x.shape != y.shape or x.dtype != y.dtype:
                     raise ValueError(f"Invalid images {k}")
+                flat_ref = times[x.std((1, 2, 3)) < 1].tolist()
+                flat_test = times[y.std((1, 2, 3)) < 1].tolist()
+                if flat_ref or flat_test:
+                    if not record_flat:
+                        raise ValueError(f"Invalid images {k} at steps {flat_ref=} {flat_test=}")
+                    # A wrist camera can be occluded even in the original
+                    # scene. Keep the timestamps from both runs and finish
+                    # the physics diagnostics before failing the CLI.
+                    row.setdefault("flat_frames", {})[k] = {"reference": flat_ref, "candidate": flat_test}
                 if len(y) > 1 and np.all(y == y[0]) and not np.all(x == x[0]):
                     raise ValueError(f"Frozen camera {k}")
                 mae = np.abs(x.astype(np.float32) - y).mean((1, 2, 3), dtype=np.float64)
@@ -225,7 +234,7 @@ def main():
     for path in paths:
         ref = load(path)
         candidate = load(args.candidate / path.name)
-        for row in compare(ref, candidate, force_atol=args.force_atol, force_rtol=args.force_rtol):
+        for row in compare(ref, candidate, force_atol=args.force_atol, force_rtol=args.force_rtol, record_flat=True):
             rows.append(dict(trace=path.stem, **row))
     args.out.write_text("".join(json.dumps(row, allow_nan=False) + "\n" for row in rows))
     errors = ["step_delta", "force_outliers"] + [
@@ -251,7 +260,10 @@ def main():
         frames = [row["cameras"][name] for row in rows if name in row["cameras"]]
         n = sum(f["frames"] for f in frames)
         print(name, n, "frames, mean absolute pixel difference", sum(f["mean_mae"] * f["frames"] for f in frames) / n)
-    if args.exact and failed:
+    invalid = [r for r in rows if r.get("flat_frames")]
+    if invalid:
+        print("Low-variance images in", len(invalid), "lanes. See flat_frames in", args.out)
+    if invalid or (args.exact and failed):
         raise SystemExit(1)
 
 

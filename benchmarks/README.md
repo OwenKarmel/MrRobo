@@ -234,6 +234,10 @@ match. The hashes include signed zeros, the signs of quaternions and the
 last tick before each lane resets. Supply multiple directories for distinct
 parts of one suite. Continue to use `compare_replays.py` for force sensors,
 contact thresholds, pixel differences and numerical error measurements.
+The comparator reports the timestamps of low-variance images from both
+runs in `flat_frames`. It still exits with an error when either camera
+stream contains these images, even if both recordings went dark together.
+The other measurements remain available in the JSONL report.
 
 ```sh
 "$LEARNER" benchmarks/hash_replays.py runs/stock > runs/stock-hashes.json

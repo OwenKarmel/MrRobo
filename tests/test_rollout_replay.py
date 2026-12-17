@@ -198,6 +198,27 @@ def test_compare_includes_final_grader_and_requires_complete_traces():
         compare(ref, test)
 
 
+def test_flat_frames_fail_cli_and_keep_both_camera_timestamps_and_physics(tmp_path, monkeypatch):
+    from benchmarks.compare_replays import main
+
+    ref, test = trace(), trace()
+    ref["rgb_cam"][0] = test["rgb_cam"][1] = 0
+    test["pos_mug"][1, 0, 0] = 0.01
+    with pytest.raises(ValueError, match="Invalid images"):
+        compare(ref, test)
+    for name, values in (("ref", ref), ("test", test)):
+        (tmp_path / name).mkdir()
+        np.savez(tmp_path / name / "job.npz", **values)
+    report = tmp_path / "report.jsonl"
+    monkeypatch.setattr("sys.argv", ["compare", str(tmp_path / "ref"), str(tmp_path / "test"), "--out", str(report)])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 1
+    row = json.loads(report.read_text())
+    assert row["flat_frames"] == {"rgb_cam": {"reference": [0], "candidate": [1]}}
+    assert row["max_pos_m"] == 0.01
+
+
 def test_force_tolerance_scales_with_force_and_never_masks_contact_flags():
     ref, test = trace(), trace()
     ref["force_mug"][1, 0, 0, 0] = 200.0

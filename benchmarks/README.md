@@ -123,6 +123,13 @@ layers. Run `python -m pytest tests/test_qwen_layers.py` on the learner
 to check outputs and gradients against the installed Transformers and
 PyTorch versions. The feature is off by default.
 
+The continuation recipe offloads large activation checkpoints to pinned
+memory. To use free learner memory, set `--offload-after-tokens N`. Both
+learners keep checkpoints on the GPU for sequences of at most `N` tokens,
+including all prompt and image tokens. Longer sequences keep the host path.
+Size the threshold with the optimizer and sleeping sampler resident. Use
+`--offload-after-tokens 0` to return to the original host policy.
+
 ```sh
 run="$PWD/runs/continuation"
 cfg=$("$LEARNER" benchmarks/continue_grpo.py "$run" --init-adapter "$ADAPTER" \

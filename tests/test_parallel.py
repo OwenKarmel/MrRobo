@@ -1,4 +1,5 @@
 import json
+from contextlib import contextmanager
 
 import pytest
 import torch
@@ -38,6 +39,7 @@ def cpu_trainer():
     trainer.fused_lora_input = False
     trainer.fused_qwen_layers = False
     trainer.offload_activations = False
+    trainer.offload_after_tokens = 0
 
     def predict(ep):
         n = ep["num_sampled"]
@@ -47,6 +49,55 @@ def cpu_trainer():
 
     trainer._token_logprobs = predict
     return trainer
+
+
+@pytest.mark.parametrize("n", [-1, None, 1.0, True])
+def test_reject_bad_offload_threshold(n):
+    with pytest.raises(ValueError, match="offload_after_tokens"):
+        TrainConfig(offload_activations=True, offload_after_tokens=n)
+
+
+def test_activation_offload_uses_actual_full_sequence_length(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="requires train.offload_activations"):
+        TrainConfig(offload_after_tokens=8)
+    cfg = TrainConfig(offload_activations=True, offload_after_tokens=8)
+    trainer = cpu_trainer()
+    trainer.offload_activations = cfg.offload_activations
+    trainer.offload_after_tokens = cfg.offload_after_tokens
+    items = batch(tmp_path)
+    settings = []
+    active = []
+
+    @contextmanager
+    def record(enabled):
+        active.append(enabled)
+        try:
+            yield
+        finally:
+            active.pop()
+
+    predict = trainer._token_logprobs
+
+    def forward(ep):
+        settings.append(active[-1])
+        return predict(ep)
+
+    def load(path):
+        ep = json.loads((path / "episode.json").read_text())
+        length = [9, 8, 7, 23][int(path.name)]
+        return {**ep, "token_ids": [0] * length}
+
+    trainer._token_logprobs = forward
+    monkeypatch.setattr("mrrobo.train.memory.offload_activations", record)
+    monkeypatch.setattr("mrrobo.train.trainer.load_episode", load)
+    trainer.train_step(items)
+    assert settings == [True, False, False, True]
+    assert not active
+    settings.clear()
+    trainer.offload_after_tokens = 0
+    trainer.train_step(items)
+    assert settings == [True] * 4
+    assert not active
 
 
 @pytest.mark.parametrize("limit", [0, -1, float("nan"), float("inf"), True])

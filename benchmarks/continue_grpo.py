@@ -149,6 +149,8 @@ def configure(args):
         train = replace(train, fused_lora_input=args.fused_lora_input)
     if args.fused_qwen_layers is not None:
         train = replace(train, fused_qwen_layers=args.fused_qwen_layers)
+    if args.offload_after_tokens is not None:
+        train = replace(train, offload_activations=True, offload_after_tokens=args.offload_after_tokens)
     if args.max_logprob_gap is not None:
         train = replace(train, max_logprob_gap=args.max_logprob_gap)
     cfg = replace(cfg, workers=workers, sampling=sampling, train=train)
@@ -175,6 +177,7 @@ def main():
     parser.add_argument("--fused-lora-output", action=argparse.BooleanOptionalAction)
     parser.add_argument("--fused-lora-input", action=argparse.BooleanOptionalAction)
     parser.add_argument("--fused-qwen-layers", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--offload-after-tokens", type=int, help="keep activation checkpoints on GPU through this length")
     parser.add_argument("--max-logprob-gap", type=float, help="abort before AdamW if any absolute log ratio exceeds this")
     parser.add_argument("--lookup", type=int, help="draft tokens per pass, zero disables")
     parser.add_argument("--host-kv", type=int, help="GiB of host memory for evicted prefix blocks")

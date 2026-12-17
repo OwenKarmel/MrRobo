@@ -132,6 +132,8 @@ class TrainConfig:
     """Fuse frozen Qwen3.5-4B norms and causal convolution in single-episode BF16 LoRA training."""
     offload_activations: bool = False
     """Store the long checkpointed hidden states in pinned host memory during GRPO."""
+    offload_after_tokens: int = 0
+    """Keep activation checkpoints on the GPU for episodes up to this full sequence length."""
     drop_zero_variance_groups: bool = True
     importance_ratio_clip: float | None = None
     """None = plain token-level importance sampling (Tinker's ``importance_sampling`` loss)."""
@@ -173,6 +175,10 @@ class TrainConfig:
             raise ValueError("train.fused_lora_output requires train.inplace_lora")
         if self.fused_lora_input and not self.inplace_lora:
             raise ValueError("train.fused_lora_input requires train.inplace_lora")
+        if type(self.offload_after_tokens) is not int or self.offload_after_tokens < 0:
+            raise ValueError("train.offload_after_tokens must be a nonnegative integer")
+        if self.offload_after_tokens and not self.offload_activations:
+            raise ValueError("train.offload_after_tokens requires train.offload_activations")
         if self.max_logprob_gap is not None and (
             type(self.max_logprob_gap) not in (int, float)
             or not math.isfinite(self.max_logprob_gap)

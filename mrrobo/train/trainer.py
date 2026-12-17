@@ -86,6 +86,7 @@ class LocalTrainer:
         fused_lora_input: bool = False,
         fused_qwen_layers: bool = False,
         offload_activations: bool = False,
+        offload_after_tokens: int = 0,
     ):
         import torch
         from peft import LoraConfig, PeftModel, get_peft_model
@@ -102,6 +103,7 @@ class LocalTrainer:
         self.fused_lora_input = fused_lora_input
         self.fused_qwen_layers = fused_qwen_layers
         self.offload_activations = offload_activations
+        self.offload_after_tokens = offload_after_tokens
         self.processor = AutoProcessor.from_pretrained(base_model, revision=revision)
         model = AutoModelForImageTextToText.from_pretrained(base_model, revision=revision, dtype=torch.bfloat16)
         if init_adapter:
@@ -181,11 +183,7 @@ class LocalTrainer:
     ) -> dict[str, float]:
         """Return sums and an optional maximum. Keep gradients unclipped until all shards finish."""
         from mrrobo.train.delta_scan import use_torch_scan
-        from mrrobo.train.memory import (
-            frozen_qwen_layers,
-            inplace_lora,
-            offload_activations,
-        )
+        from mrrobo.train.memory import frozen_qwen_layers, inplace_lora
 
         with (
             use_torch_scan(
@@ -197,7 +195,6 @@ class LocalTrainer:
                 fused_output=self.fused_lora_output, fused_input=self.fused_lora_input,
             ),
             frozen_qwen_layers(self.fused_qwen_layers, self.model),
-            offload_activations(self.offload_activations),
         ):
             return self._accumulate(episodes, step_tokens, ratio_clip, loss_kind, cispo_max_ratio)
 
@@ -205,6 +202,8 @@ class LocalTrainer:
         self, episodes: list[TrainEpisode], step_tokens: int, ratio_clip: float | None,
         loss_kind: str, cispo_max_ratio: float,
     ) -> dict[str, float]:
+        from mrrobo.train.memory import offload_activations
+
         torch = self.torch
         self.to_device()
         self.model.train()
@@ -212,7 +211,11 @@ class LocalTrainer:
         totals = {"loss": 0.0, "tokens": 0.0, "mean_ratio": 0.0, "kl_sampler_learner": 0.0, "clipped_frac": 0.0}
         for i, item in enumerate(episodes, start=1):
             ep = load_episode(item.path)
-            logp, sampler, mask = self._token_logprobs(ep)
+            # Use the actual sequence including every image token. Saved
+            # tensors retain their unpack hooks after this context exits.
+            host = self.offload_activations and len(ep["token_ids"]) > self.offload_after_tokens
+            with offload_activations(host):
+                logp, sampler, mask = self._token_logprobs(ep)
             if self.max_logprob_gap is not None:
                 # A bad cached state can yield finite but grossly wrong
                 # probabilities. Never clip the discrepancy away or discard a
@@ -366,6 +369,7 @@ def make_trainer(cfg: Any, learning_rate: float | None = None, init_adapter: str
         fused_lora_input=cfg.train.fused_lora_input,
         fused_qwen_layers=cfg.train.fused_qwen_layers,
         offload_activations=cfg.train.offload_activations,
+        offload_after_tokens=cfg.train.offload_after_tokens,
         device="cuda",
         init_adapter=cfg.model.init_adapter if init_adapter == "config" else init_adapter,
     )

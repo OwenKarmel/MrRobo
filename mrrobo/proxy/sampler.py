@@ -88,6 +88,7 @@ class LocalVLLMSampler:
         max_num_batched_tokens: int | None = None,
         kv_offload_gib: int = 0,
         kv_prefix_tokens: int | None = None,
+        image_profile_px: int | None = None,
     ):
         from vllm import AsyncEngineArgs
         from vllm.v1.engine.async_llm import AsyncLLM
@@ -143,6 +144,12 @@ class LocalVLLMSampler:
                 "prompt_lookup_min": 2,
                 "prompt_lookup_max": 8,
             }
+        image_limit: int | dict[str, int] = max_images
+        self.image_profile_px = image_profile_px
+        if image_profile_px is not None:
+            # Dummy inputs for memory profiling only. Do not resize policy
+            # images, change the processor or shorten observation history.
+            image_limit = {"count": max_images, "width": image_profile_px, "height": image_profile_px}
         args = AsyncEngineArgs(
             model=model,
             revision=revision,
@@ -153,7 +160,7 @@ class LocalVLLMSampler:
             enable_prefix_caching=True,
             max_model_len=max_model_len,
             gpu_memory_utilization=gpu_memory_utilization,
-            limit_mm_per_prompt={"image": max_images, "video": 0},
+            limit_mm_per_prompt={"image": image_limit, "video": 0},
             **options,
         )
         self.engine = AsyncLLM.from_engine_args(args)
@@ -243,6 +250,9 @@ class LocalVLLMSampler:
         if salt:
             prompt["cache_salt"] = salt
         if images:
+            px = self.image_profile_px
+            if px is not None and any(image.size != (px, px) for image in images):
+                raise ValueError(f"Expected {px}x{px} frames for sampling.image_profile_px")
             prompt["multi_modal_data"] = {"image": images}
             if self.reuse_images:
                 prompt["multi_modal_uuids"] = {"image": [image_key(im) for im in images]}
@@ -311,6 +321,7 @@ def make_sampler(cfg: Any, renderer: Any) -> Sampler:
         max_num_batched_tokens=cfg.sampling.max_num_batched_tokens,
         kv_offload_gib=cfg.sampling.kv_offload_gib,
         kv_prefix_tokens=cfg.sampling.kv_prefix_tokens,
+        image_profile_px=cfg.sampling.image_profile_px,
         reuse_images=cfg.workers.rollout_lanes > 1,
         max_images=cfg.sampling.max_images,
     )

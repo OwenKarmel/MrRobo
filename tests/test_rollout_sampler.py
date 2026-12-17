@@ -12,6 +12,47 @@ from mrrobo.config import RunConfig, SamplingConfig, WorkersConfig
 from mrrobo.proxy.sampler import make_sampler
 
 
+@pytest.mark.parametrize("px", [False, -2, 0, 256.5])
+def test_bad_image_profile(px):
+    with pytest.raises(ValueError, match="image_profile_px"):
+        SamplingConfig(image_profile_px=px)
+
+
+def test_image_profile_preserves_camera_and_history(monkeypatch):
+    from PIL import Image
+
+    originals = [Image.new("RGB", (256, 256), (i, 0, 0)) for i in range(3)]
+    seen = []
+
+    async def generate(prompt, *args, **kwargs):
+        seen.append(prompt["multi_modal_data"]["image"])
+        completion = SimpleNamespace(
+            token_ids=[3], logprobs=[{3: SimpleNamespace(logprob=-0.2)}], finish_reason="stop",
+        )
+        yield SimpleNamespace(prompt_token_ids=[7], outputs=[completion], num_cached_tokens=0)
+
+    fake = SimpleNamespace(from_engine_args=lambda kwargs: SimpleNamespace(options=kwargs, generate=generate))
+    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(AsyncEngineArgs=dict, SamplingParams=dict))
+    monkeypatch.setitem(sys.modules, "vllm.inputs", SimpleNamespace(TokensPrompt=dict))
+    monkeypatch.setitem(sys.modules, "vllm.sampling_params", SimpleNamespace(RequestOutputKind=SimpleNamespace(FINAL_ONLY=1)))
+    monkeypatch.setitem(sys.modules, "vllm.v1.engine.async_llm", SimpleNamespace(AsyncLLM=fake))
+    renderer = SimpleNamespace(image_pad_id=4, im_end_id=5)
+    cfg = RunConfig("test", workers=WorkersConfig(rollout_lanes=8), sampling=SamplingConfig(
+        max_images=104, image_profile_px=256,
+    ))
+    sampler = make_sampler(cfg, renderer)
+    assert sampler.engine.options["limit_mm_per_prompt"] == {
+        "image": {"count": 104, "width": 256, "height": 256}, "video": 0,
+    }
+    asyncio.run(sampler.sample([7], originals, max_tokens=8, temperature=1.0))
+    assert len(seen) == 1 and seen[0] is originals
+    with pytest.raises(ValueError, match="image_profile_px"):
+        asyncio.run(sampler.sample([7], originals + [Image.new("RGB", (257, 256))], max_tokens=8, temperature=1.0))
+    assert len(seen) == 1
+    plain = make_sampler(RunConfig("plain"), renderer)
+    assert plain.engine.options["limit_mm_per_prompt"] == {"image": 40, "video": 0}
+
+
 @pytest.mark.parametrize("gib", [0, 32])
 def test_engine_exit_gives_pinned_region_time_to_unmap(monkeypatch, gib):
     engine = SimpleNamespace(shutdown=Mock())

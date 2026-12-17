@@ -88,6 +88,14 @@ the interval. In a 32-lane DROID run the partial cache missed complete
 prefixes more often and reduced online throughput. Full blocks are the
 recommended starting point.
 
+`--image-profile-px 256` asks vLLM to profile memory with a 256 × 256
+dummy image. Use this only for a run with fixed square camera frames. The
+sampler keeps the original image count limit and checks every supplied
+image against the fixed size before generation. It never resizes an image.
+For varied sizes omit the flag, or use `--image-profile-px 0` on a
+continuation to restore dynamic profiling. Check actual memory use during
+the largest prompt batch as well as startup.
+
 Run `benchmarks/sampler_replay.py --cycle` with the same model, cache and
 draft settings to check the transition to training. A pending copy can keep
 a block in use when a request finishes. The sampler retries the joint

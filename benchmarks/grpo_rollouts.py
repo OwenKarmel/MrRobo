@@ -50,6 +50,7 @@ async def benchmark(args):
             "max_num_batched_tokens": args.batched_tokens,
             "kv_offload_gib": args.host_kv,
             "kv_prefix_tokens": args.kv_prefix_tokens,
+            "image_profile_px": args.image_profile_px,
             "max_num_seqs": args.seqs,
         }.items()
         if v is not None
@@ -132,6 +133,7 @@ def arguments(argv=None):
     parser.add_argument("--host-kv", type=int, help="GiB of host memory for evicted prefix blocks")
     parser.add_argument("--kv-prefix-tokens", type=int, help="match partial prefixes with the simple CPU connector")
     parser.add_argument("--seqs", type=int)
+    parser.add_argument("--image-profile-px", type=int, help="profile fixed square images of this size")
     parser.add_argument("--size", type=int)
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--record-responses", action="store_true", help="save exact policy responses for physical replay")

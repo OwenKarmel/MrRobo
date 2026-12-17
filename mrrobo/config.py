@@ -52,11 +52,17 @@ class SamplingConfig:
     """Host storage for evicted vLLM prefix blocks in GiB. Zero keeps the cache on the GPU."""
     kv_prefix_tokens: int | None = None
     """Match partial prefix blocks with vLLM's simple CPU connector at this token interval."""
+    image_profile_px: int | None = None
+    """Fixed square camera size for the vLLM startup profile. Actual images must match."""
     max_images: int = 40
     """vLLM's per-prompt image limit; with the full image history (``agent.image_horizon: null``) it
     must cover every observation's images over the task's whole tool-call budget."""
 
     def __post_init__(self):
+        if self.image_profile_px is not None and (
+            type(self.image_profile_px) is not int or self.image_profile_px < 1
+        ):
+            raise ValueError("sampling.image_profile_px must be a positive integer")
         if type(self.kv_offload_gib) is not int or self.kv_offload_gib < 0:
             raise ValueError("sampling.kv_offload_gib must be a nonnegative integer")
         if self.kv_prefix_tokens is not None and (

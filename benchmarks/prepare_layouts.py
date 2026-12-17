@@ -20,7 +20,11 @@ from mrrobo.embodiments.embodiment import (
     layout_cache_name,
     layout_cache_path,
 )
-from mrrobo.embodiments.group_layout import validated_layout
+from mrrobo.embodiments.group_layout import (
+    cached_construction,
+    construction_pose,
+    validated_layout,
+)
 from mrrobo.embodiments.scene_spec import SceneSpec
 
 
@@ -41,15 +45,27 @@ def required(rows, start, stop, spares, shard=0, shards=1):
     return {name: sorted(blocks[name]) for name in sorted(blocks)[shard::shards]}
 
 
+class Preparation(ArenaEmbodiment):
+    def __init__(self, path, width):
+        super().__init__(path)
+        self._num_envs = width
+
+    def _build_env_cfg(self, builder):
+        with cached_construction(self.spec):
+            return super()._build_env_cfg(builder)
+
+
 def prepare(sim, spec, blocks):
     sim.set_scene(spec)
     env = sim._ensure_env()
     from isaaclab_arena.relations.runtime.placement_events import get_placement_pool
 
     pool = get_placement_pool(env)
-    if pool is None or pool.num_envs != 1:
-        raise RuntimeError(f"Expected a scalar stock placement pool for {spec.task_name}")
+    if pool is None or pool.num_envs != sim._num_envs:
+        raise RuntimeError(f"Wrong stock placement pool for {spec.task_name}")
     names = [a.name for a in pool.objects]
+    if isinstance(sim, Preparation) and construction_pose(spec, names, pool.num_envs) is None:
+        raise RuntimeError(f"Missing validated construction draw for {spec.task_name}")
     for block in blocks:
         seed = block * LAYOUT_BLOCK
         path = layout_cache_path(layout_cache_name(spec, names, block))
@@ -70,8 +86,13 @@ def main():
     parser.add_argument("--shards", type=int, default=1)
     parser.add_argument("--shard", type=int, default=0)
     parser.add_argument("--include-spares", action="store_true")
+    parser.add_argument(
+        "--construction-width", type=int, help="also capture the stock construction draw at this rollout width"
+    )
     parser.add_argument("--list", action="store_true", help="print the selected blocks without starting Isaac")
     args = parser.parse_args()
+    if args.construction_width is not None and args.construction_width < 1:
+        parser.error("Expected a positive construction width")
     cfg = load_config(args.config)
     if not cfg.train.schedule:
         parser.error("Generate the train.schedule with mrrobo droid plan first")
@@ -81,7 +102,8 @@ def main():
     if args.list or not blocks:
         return
     start = time.monotonic()
-    sim = ArenaEmbodiment(Path(cfg.tasks_dir) / next(iter(blocks)))
+    path = Path(cfg.tasks_dir) / next(iter(blocks))
+    sim = Preparation(path, args.construction_width) if args.construction_width else ArenaEmbodiment(path)
     try:
         for name, indices in blocks.items():
             prepare(sim, SceneSpec.load(Path(cfg.tasks_dir) / name), indices)

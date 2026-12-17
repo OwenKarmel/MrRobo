@@ -164,7 +164,15 @@ class StockGroup(GroupSim):
     def _ensure_app(self):
         ArenaEmbodiment._ensure_app(self)
 
-    _build_env_cfg = ArenaEmbodiment._build_env_cfg
+    capture_construction = False
+
+    def _build_env_cfg(self, builder):
+        if not self.capture_construction:
+            return ArenaEmbodiment._build_env_cfg(self, builder)
+        from mrrobo.embodiments.group_layout import cached_construction
+
+        with cached_construction(self.spec, require_fresh=True):
+            return ArenaEmbodiment._build_env_cfg(self, builder)
 
     def _configure_env(self, env_cfg):
         self._layout_template = None
@@ -314,6 +322,7 @@ def main():
     parser.add_argument("--input", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--width", type=int, default=8)
+    parser.add_argument("--capture-construction", action="store_true", help="save Arena's initial placement for replay")
     parser.add_argument("--substeps", action="store_true", help="read every 120 Hz physics state during replay")
     parser.add_argument(
         "--profile",
@@ -335,6 +344,8 @@ def main():
         parser.error("profile range should be nonempty and nonnegative")
     if args.check_control and args.mode != "rollout":
         parser.error("--check-control requires rollout")
+    if args.capture_construction and args.mode != "stock":
+        parser.error("--capture-construction requires stock")
     if args.substeps and args.mode == "record":
         parser.error("--substeps applies to stock and rollout replays")
     if args.tail < 0 or args.width < 1:
@@ -348,6 +359,7 @@ def main():
             parser.error("supply --input pointing to the stock recordings")
         cls = StockGroup if args.mode == "stock" else CheckedGroup if args.check_control else GroupSim
         sim = cls(first, args.width)
+        sim.capture_construction = args.capture_construction
     try:
         for task in args.tasks:
             spec = SceneSpec.load(root / task)

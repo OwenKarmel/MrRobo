@@ -137,8 +137,6 @@ class GroupSim(ArenaEmbodiment):
         pause_hidden_viewport()
 
     def _build_env_cfg(self, builder):
-        from dataclasses import replace
-
         from isaaclab_arena.relations.object_placer_params import ObjectPlacerParams
 
         from mrrobo.embodiments.group_layout import cached_construction
@@ -148,7 +146,6 @@ class GroupSim(ArenaEmbodiment):
         params = builder.arena_env.placer_params or ObjectPlacerParams()
         if not params.resolve_on_reset or builder.cfg.resolve_on_reset is False:
             raise ValueError("Grouped rollouts require seeded placements on reset")
-        builder.arena_env.placer_params = replace(params, min_unique_layouts_per_env=1)
         with cached_construction(self.spec, self._layout_seed) as build:
             result = builder.build_env_cfg()
         self._cached_block = build.block

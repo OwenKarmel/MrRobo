@@ -9,6 +9,42 @@ import torch
 from torch import nn
 
 
+@contextmanager
+def frozen_qwen_layers(enabled, model):
+    """Use the same kernels in the forward pass and checkpoint recomputation.
+
+    This context belongs to a single synchronous trainer. The global convolution
+    function is restored before another model can run in the same process.
+    """
+    if not enabled or not torch.version.cuda or not torch.cuda.is_available():
+        yield
+        return
+    if model.config.model_type != "qwen3_5":
+        raise ValueError("train.fused_qwen_layers requires Qwen3.5")
+    from transformers.models.qwen3_5 import modeling_qwen3_5 as qwen
+
+    from mrrobo.train.qwen_layers import conv_forward, norm_forward
+
+    original = qwen.causal_conv1d_fn
+    changed = []
+    try:
+        qwen.causal_conv1d_fn = conv_forward(original)
+        for layer in model.modules():
+            if "forward" in vars(layer):
+                continue
+            gated = type(layer) is qwen.Qwen3_5RMSNormGated
+            if not gated and type(layer) is not qwen.Qwen3_5RMSNorm:
+                continue
+            if layer.weight.numel() == (128 if gated else 2560) and not layer.weight.requires_grad:
+                layer.forward = norm_forward(layer, gated)
+                changed.append(layer)
+        yield
+    finally:
+        qwen.causal_conv1d_fn = original
+        for layer in changed:
+            del layer.forward
+
+
 def _projection(layer, name, original, fused_output):
     """Keep both LoRA matmuls in FP32. Round the sum once when writing the BF16 output."""
 

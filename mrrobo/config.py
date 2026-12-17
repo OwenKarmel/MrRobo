@@ -118,6 +118,8 @@ class TrainConfig:
     """Add a unit-scale FP32 LoRA branch directly to a fresh BF16 projection during GRPO."""
     fused_lora_output: bool = False
     """Fuse the FP32 rank-32 output projection with the BF16 residual write on NVIDIA GPUs."""
+    fused_qwen_layers: bool = False
+    """Fuse frozen Qwen3.5-4B norms and causal convolution in single-episode BF16 LoRA training."""
     offload_activations: bool = False
     """Store the long checkpointed hidden states in pinned host memory during GRPO."""
     drop_zero_variance_groups: bool = True

@@ -82,6 +82,7 @@ class LocalTrainer:
         max_logprob_gap: float | None = None,
         inplace_lora: bool = False,
         fused_lora_output: bool = False,
+        fused_qwen_layers: bool = False,
         offload_activations: bool = False,
     ):
         import torch
@@ -95,6 +96,7 @@ class LocalTrainer:
         self.max_logprob_gap = max_logprob_gap
         self.inplace_lora = inplace_lora
         self.fused_lora_output = fused_lora_output
+        self.fused_qwen_layers = fused_qwen_layers
         self.offload_activations = offload_activations
         self.processor = AutoProcessor.from_pretrained(base_model, revision=revision)
         model = AutoModelForImageTextToText.from_pretrained(base_model, revision=revision, dtype=torch.bfloat16)
@@ -175,10 +177,15 @@ class LocalTrainer:
     ) -> dict[str, float]:
         """Return sums and an optional maximum. Keep gradients unclipped until all shards finish."""
         from mrrobo.train.delta_scan import use_torch_scan
-        from mrrobo.train.memory import inplace_lora, offload_activations
+        from mrrobo.train.memory import (
+            frozen_qwen_layers,
+            inplace_lora,
+            offload_activations,
+        )
 
         with (use_torch_scan(self.torch_delta_scan, self.model, fused_inputs=self.fused_delta_inputs),
               inplace_lora(self.inplace_lora, self.model, fused_output=self.fused_lora_output),
+              frozen_qwen_layers(self.fused_qwen_layers, self.model),
               offload_activations(self.offload_activations)):
             return self._accumulate(episodes, step_tokens, ratio_clip, loss_kind, cispo_max_ratio)
 
@@ -333,6 +340,7 @@ def make_trainer(cfg: Any, learning_rate: float | None = None, init_adapter: str
         max_logprob_gap=cfg.train.max_logprob_gap,
         inplace_lora=cfg.train.inplace_lora,
         fused_lora_output=cfg.train.fused_lora_output,
+        fused_qwen_layers=cfg.train.fused_qwen_layers,
         offload_activations=cfg.train.offload_activations,
         device="cuda",
         init_adapter=cfg.model.init_adapter if init_adapter == "config" else init_adapter,

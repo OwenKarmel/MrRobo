@@ -46,7 +46,8 @@ def benchmark(args):
         workers=replace(cfg.workers, gradient_gpu=args.replica),
         train=replace(
             cfg.train, torch_delta_scan=args.scan, fused_delta_inputs=args.fused_delta_inputs,
-            inplace_lora=args.inplace_lora, offload_activations=args.offload,
+            inplace_lora=args.inplace_lora, fused_lora_output=args.fused_lora_output,
+            fused_qwen_layers=args.fused_qwen_layers, offload_activations=args.offload,
         ),
     )
     if args.adapter:
@@ -102,6 +103,8 @@ if __name__ == "__main__":
     parser.add_argument("--scan", action="store_true")
     parser.add_argument("--fused-delta-inputs", action="store_true", help="fuse FP32 scan preparation on CUDA")
     parser.add_argument("--inplace-lora", action="store_true")
+    parser.add_argument("--fused-lora-output", action="store_true")
+    parser.add_argument("--fused-qwen-layers", action="store_true")
     parser.add_argument("--offload", action="store_true")
     parser.add_argument("--save-gradients", action="store_true")
     benchmark(parser.parse_args())

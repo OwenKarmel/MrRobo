@@ -73,6 +73,15 @@ or module hooks keep their regular PyTorch projection. Check both outputs
 and gradients with `python -m pytest tests/test_lora_output.py` on the target
 GPU before enabling it. Use `--no-fused-lora-output` to switch back.
 
+On Ada (SM 8.9), `--fused-qwen-layers` combines frozen BF16 RMSNorm,
+gated RMSNorm and the four-tap depthwise convolution with its SiLU.
+These kernels target single Qwen3.5-4B training episodes. They preserve
+intermediate BF16 rounding and compute first-order input gradients. Other
+architectures, trainable weights and unsupported layouts use the original
+layers. Run `python -m pytest tests/test_qwen_layers.py` on the learner
+to check outputs and gradients against the installed Transformers and
+PyTorch versions. The feature is off by default.
+
 ```sh
 run="$PWD/runs/continuation"
 cfg=$("$LEARNER" benchmarks/continue_grpo.py "$run" --init-adapter "$ADAPTER" \
@@ -95,7 +104,7 @@ to disable drafting.
 "$LEARNER" benchmarks/build_draft_table.py "$run" --prefix step020/ --out "$run/draft.jsonl"
 cfg=$("$LEARNER" benchmarks/continue_grpo.py "$run" --until 22 \
     --table "$run/draft.jsonl" --lookup 10 --sim-mps \
-    --fused-delta-inputs --fused-lora-output | tail -1)
+    --fused-delta-inputs --fused-lora-output --fused-qwen-layers | tail -1)
 "$LEARNER" -m mrrobo.cli droid grpo "$cfg"
 "$LEARNER" benchmarks/audit_grpo.py "$cfg"
 ```

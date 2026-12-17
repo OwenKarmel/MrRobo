@@ -34,6 +34,7 @@ def cpu_trainer():
     trainer.max_logprob_gap = None
     trainer.inplace_lora = False
     trainer.fused_lora_output = False
+    trainer.fused_qwen_layers = False
     trainer.offload_activations = False
 
     def predict(ep):

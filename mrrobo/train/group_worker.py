@@ -80,7 +80,9 @@ def serve(client, args, log_root):
         # Teachers use privileged state and a per-policy prelude. Keep their scalar path.
         teacher = first.get("agent", {}).get("teacher")
         if sim is None:
-            sim = ArenaEmbodiment(path) if teacher else GroupSim(path, args.rollout_lanes)
+            sim = ArenaEmbodiment(path) if teacher else GroupSim(
+                path, args.rollout_lanes, compact_pairs=args.compact_pairs
+            )
         if teacher:
             if isinstance(sim, GroupSim) or len(jobs) != 1:
                 raise RuntimeError("Cannot switch a grouped worker to teacher mode")

@@ -285,6 +285,8 @@ class WorkersConfig:
     """Queue multi-object DROID jobs first, preserving the plan, group IDs and optimizer order."""
     sim_mps: bool = False
     """Use private NVIDIA MPS controllers for the policy's Isaac workers only."""
+    compact_pairs: bool = False
+    """Size the PhysX aggregate pair buffers for the eight-clone DROID task set."""
 
     def __post_init__(self):
         if self.gradient_gpu is not None and (
@@ -299,6 +301,8 @@ class WorkersConfig:
             raise ValueError("Native rollout backends require workers.rollout_lanes > 1")
         if type(self.sim_mps) is not bool:
             raise ValueError("workers.sim_mps must be a boolean")
+        if type(self.compact_pairs) is not bool or (self.compact_pairs and self.rollout_lanes != 8):
+            raise ValueError("workers.compact_pairs is a boolean for eight-lane DROID rollouts")
 
 
 @dataclass(frozen=True)

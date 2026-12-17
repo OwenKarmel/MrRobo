@@ -130,6 +130,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--worker-id", required=True)
     parser.add_argument("--log-root", default=str(Path(tempfile.gettempdir()) / "mrrobo-logs"))
     parser.add_argument("--rollout-lanes", type=int, default=1)
+    parser.add_argument("--compact-pairs", action="store_true")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format=f"[{args.worker_id}] %(asctime)s %(message)s")
 

@@ -173,12 +173,15 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--groups", nargs="+", default=["bench0-g0"])
     parser.add_argument("--width", type=int, default=8)
+    parser.add_argument("--compact-pairs", action="store_true")
     construction_args(parser)
     parser.add_argument("--substeps", action="store_true", help="read every 120 Hz physics state during replay")
     parser.add_argument(
         "--limit-to-recording", action="store_true", help="cap each replay at its own recorded number of policy calls"
     )
     args = parser.parse_args()
+    if args.compact_pairs and (args.mode != "rollout" or args.width != 8):
+        parser.error("--compact-pairs requires an eight-lane rollout")
     if args.width < 1:
         parser.error("positive width required")
     if (args.capture_construction or args.replay_construction) and args.mode != "stock":
@@ -190,7 +193,7 @@ def main():
             jobs, replies = inputs(args.input, group, args.width, limit_to_recording=args.limit_to_recording)
             if sim is None:
                 cls = Stock if args.mode == "stock" else Rollout
-                sim = cls(Path(jobs[0]["task_dir"]), args.width)
+                sim = cls(Path(jobs[0]["task_dir"]), args.width, compact_pairs=args.compact_pairs)
                 sim.capture_construction = args.capture_construction
                 sim.replay_construction = args.replay_construction
                 sim.substeps = args.substeps

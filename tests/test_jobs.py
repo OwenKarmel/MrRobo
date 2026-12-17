@@ -95,16 +95,20 @@ def test_native_backend_is_scoped_to_grouped_policy_workers(tmp_path, monkeypatc
         WorkersConfig(rollout_backend="batched")
     with pytest.raises(ValueError, match="rollout_backend"):
         WorkersConfig(rollout_backend="accelerated", rollout_lanes=8)
+    with pytest.raises(ValueError, match="compact_pairs"):
+        WorkersConfig(rollout_lanes=16, compact_pairs=True)
     monkeypatch.delenv("ISAAC_PHYSX_BACKEND", raising=False)
     monkeypatch.setattr(WorkerPool, "_spawn", lambda *a: None)
     for backend in ("stock", "graphs", "batched"):
-        workers = WorkersConfig(per_gpu={1: 1}, worker_python="worker", rollout_lanes=8, rollout_backend=backend)
+        workers = WorkersConfig(per_gpu={1: 1}, worker_python="worker", rollout_lanes=8, rollout_backend=backend,
+                                compact_pairs=backend == "batched")
         cfg = RunConfig(name="pool", workers=workers)
         for teacher in (True, False):
             pool = WorkerPool(cfg, "http://x", tmp_path, teacher_only=teacher)
             cmd, env, _ = pool._spawn_args["g1w0"]
             assert env["CUDA_VISIBLE_DEVICES"] == "1"
             assert ("--rollout-lanes" in cmd) == (not teacher)
+            assert ("--compact-pairs" in cmd) == (not teacher and backend == "batched")
             if teacher or backend == "stock":
                 assert cmd[:3] == ["worker", "-m", "mrrobo.train.worker"]
                 assert "ISAAC_PHYSX_BACKEND" not in env

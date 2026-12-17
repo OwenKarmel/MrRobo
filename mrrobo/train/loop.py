@@ -64,6 +64,7 @@ class WorkerPool:
         self.procs: dict[str, subprocess.Popen] = {}
         self._controllers = ExitStack()
         self._mps_env: dict[str, dict[str, str]] = {}
+        self._pair_logs: dict[Path, int] = {}
         self._spawn_args: dict[str, tuple[list[str], dict[str, str], Path]] = {}
         self.on_restart = on_restart
         self.max_restarts = max_restarts
@@ -77,6 +78,8 @@ class WorkerPool:
                        "--log-root", str(log_dir.parent / "eval_logs")]
                 if cfg.workers.rollout_lanes > 1 and not teacher_only:
                     cmd.extend(["--rollout-lanes", str(cfg.workers.rollout_lanes)])
+                    if cfg.workers.compact_pairs:
+                        cmd.append("--compact-pairs")
                     if cfg.workers.rollout_backend != "stock":
                         # exec the worker with the native adapter in its process only.
                         env["ISAAC_PHYSX_BACKEND"] = cfg.workers.rollout_backend
@@ -84,6 +87,9 @@ class WorkerPool:
                         cmd = [cmd[0], "-m", "isaac_sim_accelerator", cmd[0], "-u", "-m",
                                "isaac_sim_accelerator.lab", *cmd[1:]]
                 self._spawn_args[wid] = (cmd, env, log_dir / f"{wid}.log")
+                if cfg.workers.compact_pairs and not teacher_only:
+                    log = self._spawn_args[wid][2]
+                    self._pair_logs[log] = log.stat().st_size if log.exists() else 0
         try:
             if cfg.workers.sim_mps and not teacher_only:
                 from mrrobo.train.sim_mps import controller
@@ -106,6 +112,17 @@ class WorkerPool:
             env = {**env, **settings}
         with open(log, "ab") as out:
             self.procs[wid] = subprocess.Popen(cmd, env=env, stdout=out, stderr=subprocess.STDOUT)
+
+    def check_pair_buffers(self) -> None:
+        """Reject a wave if PhysX reports dropped interactions in the aggregate queue."""
+        marker = b"PxGpuDynamicsMemoryConfig::foundLostAggregatePairsCapacity"
+        for path, cursor in self._pair_logs.items():
+            with path.open("rb") as log:
+                log.seek(cursor)
+                if marker in log.read():
+                    raise RuntimeError(f"PhysX aggregate pair overflow in {path}. Disable workers.compact_pairs.")
+                # Preserve a possible split line across two reads.
+                self._pair_logs[path] = max(cursor, log.tell() - len(marker))
 
     def check(self) -> None:
         for wid, p in list(self.procs.items()):
@@ -287,10 +304,13 @@ class RLRun:
         return jobs
 
     async def _wait(self, jobs: list[Job]) -> dict[str, dict[str, Any]]:
-        return await self.proxy.jobs.wait_all(
+        results = await self.proxy.jobs.wait_all(
             [j.job_id for j in jobs], self.cfg.workers.episode_timeout_s,
             check_workers=self._pool.check if self._pool is not None else None,
         )
+        if self._pool is not None and self.cfg.workers.compact_pairs:
+            self._pool.check_pair_buffers()
+        return results
 
     def _queue_order(self, jobs: list[Job]) -> list[Job]:
         """Prioritize likely stragglers within one wave. Never change training or spare selection."""

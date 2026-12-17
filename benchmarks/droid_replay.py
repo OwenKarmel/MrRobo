@@ -367,6 +367,7 @@ def main():
     parser.add_argument("--input", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--width", type=int, default=8)
+    parser.add_argument("--compact-pairs", action="store_true")
     construction_args(parser)
     parser.add_argument("--substeps", action="store_true", help="read every 120 Hz physics state during replay")
     parser.add_argument(
@@ -385,6 +386,8 @@ def main():
         "--tail", type=int, default=0, help="repeat last target after a stock success for this many steps"
     )
     args = parser.parse_args()
+    if args.compact_pairs and (args.mode != "rollout" or args.width != 8):
+        parser.error("--compact-pairs requires an eight-lane rollout")
     if args.profile and not 0 <= args.profile[0] < args.profile[1]:
         parser.error("profile range should be nonempty and nonnegative")
     if args.check_control and args.mode != "rollout":
@@ -403,7 +406,7 @@ def main():
         if not args.input:
             parser.error("supply --input pointing to the stock recordings")
         cls = StockGroup if args.mode == "stock" else CheckedGroup if args.check_control else GroupSim
-        sim = cls(first, args.width)
+        sim = cls(first, args.width, compact_pairs=args.compact_pairs)
         sim.capture_construction = args.capture_construction
         sim.replay_construction = args.replay_construction
     try:

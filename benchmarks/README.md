@@ -48,6 +48,17 @@ Use `--no-sim-mps` for an unshared comparison or a machine without MPS.
 Check the controller log for attached workers. Compare a full rollout wave,
 including policy waits and resets. A single process gets little benefit.
 
+For the tested eight-clone RoboLab DROID scenes, `--compact-pairs` reduces
+the PhysX GPU found/lost aggregate pair buffer to 1,048,576 entries. This
+saves about 1 GiB per Kit worker here. The rigid contact and patch capacities,
+solver settings and collision filters stay unchanged. Use this only after
+replaying every supported scene. Pass `--compact-pairs` to the rollout side
+of the replay and leave the stock reference unchanged. A buffer overflow
+can drop interactions. The worker pool checks for the pinned PhysX aggregate
+overflow diagnostic before accepting a wave. Also inspect each replay log
+and disable this option for larger scenes or after changing assets. The
+ordinary default keeps Isaac Lab's own memory settings.
+
 ## Continue GRPO
 
 `continue_grpo.py` creates an equal-weight plan for the DROID training

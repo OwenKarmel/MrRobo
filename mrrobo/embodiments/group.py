@@ -122,9 +122,12 @@ class GroupSim(ArenaEmbodiment):
 
     lane_type = Lane
 
-    def __init__(self, path: Path, width: int):
+    def __init__(self, path: Path, width: int, *, compact_pairs: bool = False):
+        if compact_pairs and width != 8:
+            raise ValueError("Compact PhysX pair buffers were tested with eight DROID clones")
         super().__init__(path)
         self._num_envs = width
+        self._compact_pairs = compact_pairs
         self._prepared = False
         self._cached_block = None
         self.lanes = []
@@ -155,6 +158,17 @@ class GroupSim(ArenaEmbodiment):
         from isaac_sim_accelerator.rollout import configure_cameras
 
         configure_cameras(env_cfg, {c.sensor for c in self.spec.cameras})
+        if self._compact_pairs:
+            from isaaclab_physx.physics import PhysxCfg
+
+            # This is the found/lost aggregate queue, independent of solver
+            # iterations, patch buffers and rigid contact stream capacity.
+            if env_cfg.sim.physics is None:
+                env_cfg.sim.physics = PhysxCfg()
+            physics = env_cfg.sim.physics
+            if not isinstance(physics, PhysxCfg):
+                raise ValueError("Compact pair buffers require PhysX")
+            physics.gpu_found_lost_aggregate_pairs_capacity = 2**20
         self._prepared = False
         self._layout_template = None
         self._nominal_view = None

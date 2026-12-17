@@ -116,6 +116,8 @@ def configure(args):
         workers = replace(workers, longest_first=args.longest_first)
     if args.sim_mps is not None:
         workers = replace(workers, sim_mps=args.sim_mps)
+    if args.compact_pairs is not None:
+        workers = replace(workers, compact_pairs=args.compact_pairs)
     sampling = cfg.sampling
     table = args.table or args.table_local
     if table:
@@ -167,6 +169,7 @@ def main():
     parser.add_argument("--port", type=int, help="local sampler proxy port")
     parser.add_argument("--longest-first", action=argparse.BooleanOptionalAction)
     parser.add_argument("--sim-mps", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--compact-pairs", action=argparse.BooleanOptionalAction)
     parser.add_argument("--fused-delta-inputs", action=argparse.BooleanOptionalAction)
     parser.add_argument("--fused-delta-carry", action=argparse.BooleanOptionalAction)
     parser.add_argument("--fused-lora-output", action=argparse.BooleanOptionalAction)

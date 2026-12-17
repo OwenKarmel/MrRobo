@@ -25,7 +25,8 @@ async def benchmark(args):
         model=replace(cfg.model, init_adapter=str(args.adapter.resolve())),
         train=replace(cfg.train, schedule=None),
     )
-    if args.lanes or args.workers or args.backend or args.longest_first or args.worker_python or args.sim_mps is not None:
+    if (args.lanes or args.workers or args.backend or args.longest_first or args.worker_python
+            or args.sim_mps is not None or args.compact_pairs is not None):
         cfg = replace(
             cfg,
             workers=replace(
@@ -34,6 +35,7 @@ async def benchmark(args):
                 rollout_backend=args.backend or cfg.workers.rollout_backend,
                 worker_python=str(args.worker_python.absolute()) if args.worker_python else cfg.workers.worker_python,
                 sim_mps=cfg.workers.sim_mps if args.sim_mps is None else args.sim_mps,
+                compact_pairs=cfg.workers.compact_pairs if args.compact_pairs is None else args.compact_pairs,
                 longest_first=args.longest_first or cfg.workers.longest_first,
                 per_gpu={args.sim_gpu: args.workers} if args.workers else cfg.workers.per_gpu,
             ),
@@ -120,6 +122,7 @@ def arguments(argv=None):
     parser.add_argument("--backend", choices=["stock", "graphs", "batched"])
     parser.add_argument("--longest-first", action="store_true")
     parser.add_argument("--sim-mps", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--compact-pairs", action=argparse.BooleanOptionalAction)
     parser.add_argument("--sim-gpu", type=int, default=1)
     parser.add_argument("--memory", type=float)
     parser.add_argument("--lookup", type=int, help="n-gram speculative tokens, 0 disables")

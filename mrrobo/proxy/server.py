@@ -47,6 +47,7 @@ class Proxy:
         max_model_len: int,
         episodes_dir: Path,
         jobs: JobQueue | None = None,
+        image_workers: int = 1,
     ):
         self.renderer = renderer
         self.sampler = sampler
@@ -55,6 +56,7 @@ class Proxy:
         self.temperature = temperature
         self.max_model_len = max_model_len
         self.episodes_dir = episodes_dir
+        self.image_workers = image_workers
         self.jobs = jobs or JobQueue()
         self.gate = asyncio.Event()
         """Cleared while the sampler sleeps; requests wait instead of failing."""
@@ -65,6 +67,7 @@ class Proxy:
         messages, tools = body["messages"], body.get("tools")
         t0 = time.monotonic()
         prepared = self.store.prepare(key, messages, tools)
+        prepare_s = time.monotonic() - t0
         prompt_len = len(prepared.token_ids)
         budget = min(self.max_output_tokens, self.max_model_len - prompt_len)
         teacher = body.get(TEACHER_FIELD)
@@ -110,6 +113,8 @@ class Proxy:
                 problems=list(parsed.problems),
                 finish_reason=finish,
                 latency_s=time.monotonic() - t0,
+                cached_prompt_tokens=cached,
+                prepare_s=prepare_s,
             ),
             self.sampler.adapter_name,
             trained=teacher is None or bool(teacher.get("train", True)),
@@ -139,7 +144,7 @@ class Proxy:
         episode = self.store.pop(key)
         if episode is None:
             return None
-        return episode.save(self.episodes_dir / key.replace("/", "__"), extra)
+        return episode.save(self.episodes_dir / key.replace("/", "__"), extra, image_workers=self.image_workers)
 
     async def sleep(self) -> None:
         self.gate.clear()
@@ -181,6 +186,12 @@ def make_app(proxy: Proxy) -> FastAPI:
         worker = (await request.json())["worker"]
         job = await proxy.jobs.next(worker)
         return job or Response(status_code=204)  # no body: a 204 must not carry one
+
+    @app.post("/jobs/group")
+    async def next_group(request: Request) -> Any:
+        body = await request.json()
+        jobs = await proxy.jobs.next_group(body["worker"], int(body["limit"]))
+        return jobs or Response(status_code=204)
 
     @app.post("/jobs/result")
     async def job_result(request: Request) -> dict[str, Any]:

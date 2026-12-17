@@ -12,6 +12,7 @@ import hashlib
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
+from mrrobo.proxy.history import image_digest
 from mrrobo.proxy.render import QwenRenderer
 
 
@@ -30,7 +32,11 @@ def _strip_images(obj: Any) -> Any:
     """Messages with image payloads replaced by their hash, for cheap prefix comparison."""
     if isinstance(obj, dict):
         if obj.get("type") == "image_url":
-            return {"type": "image_url", "sha": hashlib.sha1(obj["image_url"]["url"].encode()).hexdigest()}
+            if "mrrobo_prefix_sha" in obj:
+                if "image_url" in obj:
+                    raise PrefixMismatch("ambiguous image reference")
+                return {"type": "image_url", "sha": obj["mrrobo_prefix_sha"]}
+            return {"type": "image_url", "sha": image_digest(obj["image_url"]["url"])}
         return {k: _strip_images(v) for k, v in obj.items()}
     if isinstance(obj, list):
         return [_strip_images(v) for v in obj]
@@ -49,6 +55,8 @@ class Turn:
     problems: list[str]
     finish_reason: str
     latency_s: float
+    cached_prompt_tokens: int = 0
+    prepare_s: float = 0.0
 
 
 @dataclass
@@ -71,7 +79,7 @@ class Episode:
         self.loss_mask.extend([mask] * len(ids))
         self.sampler_logprobs.extend(logprobs if logprobs is not None else [0.0] * len(ids))
 
-    def save(self, out_dir: Path, extra: dict[str, Any]) -> Path:
+    def save(self, out_dir: Path, extra: dict[str, Any], *, image_workers: int = 1) -> Path:
         out_dir.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(
             out_dir / "tokens.npz",
@@ -79,8 +87,17 @@ class Episode:
             loss_mask=np.asarray(self.loss_mask, dtype=np.int8),
             sampler_logprobs=np.asarray(self.sampler_logprobs, dtype=np.float32),
         )
-        for i, image in enumerate(self.images):
-            image.save(out_dir / f"image_{i:03d}.png")
+        if image_workers > 1 and len(self.images) > 1:
+            # Independent lossless encodes. Join before writing the manifest so
+            # the learner can open every image as soon as the episode is returned.
+            def write_image(i):
+                self.images[i].save(out_dir / f"image_{i:03d}.png", compress_level=1)
+
+            with ThreadPoolExecutor(max_workers=image_workers) as pool:
+                list(pool.map(write_image, range(len(self.images))))
+        else:
+            for i, image in enumerate(self.images):
+                image.save(out_dir / f"image_{i:03d}.png")
         meta = {
             "key": self.key,
             "num_images": len(self.images),
@@ -120,6 +137,11 @@ class EpisodeStore:
         prints = _fingerprint(messages)
         with self._lock:
             ep = self._episodes.get(key)
+            start = len(ep.seen) if ep is not None else 0
+            for message in messages[start:]:
+                parts = message.get("content")
+                if isinstance(parts, list) and any(isinstance(p, dict) and "mrrobo_prefix_sha" in p for p in parts):
+                    raise PrefixMismatch("image reference outside the verified prefix")
             if ep is None:
                 ep = Episode(key=key, tools_hash=tools_hash)
                 rendered = self.renderer.render_initial(messages, tools)

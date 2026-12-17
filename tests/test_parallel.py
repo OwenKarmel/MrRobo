@@ -1,0 +1,74 @@
+import json
+
+import pytest
+import torch
+from safetensors.torch import save_file
+
+from mrrobo.config import WorkersConfig
+from mrrobo.train.parallel import gradients, merge_gradients, partition
+from mrrobo.train.trainer import LocalTrainer, TrainEpisode, sampled_tokens
+
+
+def batch(tmp_path):
+    items = []
+    for i, n in enumerate([8, 3, 6, 5]):
+        path = tmp_path / str(i)
+        path.mkdir()
+        data = {"num_tokens": n + 1, "num_sampled": n}
+        (path / "episode.json").write_text(json.dumps(data))
+        items.append(TrainEpisode(path, [-0.8, 0.5, 1.3, -1.0][i]))
+    return items
+
+
+def cpu_trainer():
+    trainer = LocalTrainer.__new__(LocalTrainer)
+    trainer.torch = torch
+    trainer.on_device = True
+    trainer.max_grad_norm = 0.01
+    trainer.model = torch.nn.Linear(2, 1, dtype=torch.float64)
+    trainer.model.weight.data[:] = torch.tensor([[0.22, -0.63]])
+    trainer.model.bias.data.fill_(-2)
+    trainer.optimizer = torch.optim.SGD(trainer.model.parameters(), lr=0.5)
+    trainer.torch_delta_scan = False
+    trainer.inplace_lora = False
+    trainer.offload_activations = False
+
+    def predict(ep):
+        n = ep["num_sampled"]
+        x = torch.arange(n * 2, dtype=torch.float64).reshape(n, 2) / 4
+        out = trainer.model(x).flatten()
+        return out, -2 * torch.ones_like(out), torch.ones_like(out)
+
+    trainer._token_logprobs = predict
+    return trainer
+
+
+@pytest.mark.parametrize("loss", ["cispo", "importance_sampling"])
+def test_summed_gradients_match_one_trainer_including_clipping(tmp_path, monkeypatch, loss):
+    monkeypatch.setattr("mrrobo.train.trainer.load_episode", lambda p: json.loads((p / "episode.json").read_text()))
+    items = batch(tmp_path)
+    a, b = partition(items)
+    assert (a, b) == ([items[0], items[1]], [items[2], items[3]])
+    tokens = sampled_tokens(items)
+    ref, main, replica = cpu_trainer(), cpu_trainer(), cpu_trainer()
+    expected = ref.train_step(items, None, loss, 2.0)
+    totals = main.accumulate(a, tokens, None, loss, 2.0)
+    remote = replica.accumulate(b, tokens, None, loss, 2.0)
+    path = tmp_path / "grads"
+    save_file(gradients(replica.model), path)
+    merge_gradients(main.model, path)
+    stats = main.apply_gradients({key: val + remote[key] for key, val in totals.items()}, len(items))
+    assert stats == pytest.approx(expected)
+    assert stats["tokens"] == 22
+    for x, y in zip(main.model.parameters(), ref.model.parameters(), strict=True):
+        torch.testing.assert_close(x, y)
+
+
+def test_reject_different_replica_and_gpu(tmp_path):
+    with pytest.raises(ValueError, match="different"):
+        WorkersConfig(learner_gpu=1, gradient_gpu=1)
+    learner = cpu_trainer()
+    learner.model(torch.ones(2, dtype=torch.float64)).sum().backward()
+    save_file({"bad": torch.zeros(1)}, tmp_path / "grads")
+    with pytest.raises(ValueError, match="names"):
+        merge_gradients(learner.model, tmp_path / "grads")

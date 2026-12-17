@@ -1,0 +1,333 @@
+"""Record real Inspect teacher actions in stock Isaac Sim. Replay through grouped DROID workers.
+
+All GPU runs use the Arena Python environment. No model or external API is needed.
+The initial frame and each step include actual joint, rigid-body, contact and reward data.
+An Arena terminal step returns post-reset poses. Compare the resulting grades and outcomes.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import httpx
+import numpy as np
+
+from mrrobo.embodiments import geometry as geo
+from mrrobo.embodiments.embodiment import ArenaEmbodiment
+from mrrobo.embodiments.group import GroupSim
+from mrrobo.embodiments.scene_spec import SceneSpec
+from mrrobo.tasks.inspect_task import build_task
+from mrrobo.train.worker import episode_view, make_agent
+
+
+def teacher_reply(request):
+    """Echo the scripted tool call back through the real agent's parser and motion planner."""
+    from mrrobo.train.teacher import TEACHER_FIELD
+
+    call = json.loads(request.content)[TEACHER_FIELD]
+    fn = {"name": call["name"], "arguments": json.dumps(call["arguments"])}
+    message = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{"type": "function", "id": "call_replay", "function": fn}],
+    }
+    return httpx.Response(
+        200,
+        json={
+            "id": "chatcmpl-replay",
+            "created": 1,
+            "object": "chat.completion",
+            "model": "mrrobo",
+            "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls"}],
+        },
+    )
+
+
+def state(sim, results):
+    scene = sim._scene()
+    robot = scene["robot"].data
+    origin = geo.to_np(scene.env_origins)
+    data = {
+        "joint_pos": geo.to_np(robot.joint_pos),
+        "joint_vel": geo.to_np(robot.joint_vel),
+        "end": np.array(
+            [
+                0 if r is None or not (r.terminated or r.truncated) else (1 if r.info["success"] else -1)
+                for r in results
+            ]
+        ),
+    }
+    for name, obj in scene.rigid_objects.items():
+        data["pos_" + name] = geo.to_np(obj.data.root_pos_w) - origin
+        data["quat_" + name] = geo.to_np(obj.data.root_quat_w)
+        data["vel_" + name] = geo.to_np(obj.data.root_lin_vel_w)
+        data["ang_" + name] = geo.to_np(obj.data.root_ang_vel_w)
+    for name, sensor in scene.sensors.items():
+        if "contact" in name:
+            data["force_" + name] = geo.to_np(sensor.data.net_forces_w)
+    if results[0] is not None:
+        for group in ("subtasks", "progress"):
+            for key in results[0].info[group]:
+                data[group + "_" + key] = np.array([r.info[group][key] for r in results])
+    return {k: v.copy() for k, v in data.items()}
+
+
+def save(path, actions, samples, frames, **meta):
+    arrays = {k: np.stack([s[k] for s in samples]) for k in samples[0]}
+    for key in samples[1].keys() - samples[0].keys():
+        arrays[key] = np.stack([s[key] for s in samples[1:]])
+    if frames:
+        arrays["frame_steps"] = np.array(sorted(frames))
+        for key in frames[0]:
+            arrays["rgb_" + key] = np.stack([frames[i][key] for i in sorted(frames)])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(path, actions=np.stack(actions), **arrays, **meta)
+    print("TRACE", path, len(actions), meta, flush=True)
+
+
+class Reference(ArenaEmbodiment):
+    def reset(self, scene, *, seed=None):
+        self.actions, self.samples, self.frames = [], [], {}
+        self.trial_seed = seed
+        obs = super().reset(scene, seed=seed)
+        self.samples.append(state(self, [None]))
+        return obs
+
+    def step(self, action):
+        self.actions.append(np.array(action.data, copy=True))
+        result = super().step(action)
+        self.samples.append(state(self, [result]))
+        return result
+
+    def _read_cameras(self):
+        images = super()._read_cameras()
+        self.frames[self._env_step] = {k: v[None] for k, v in images.items()}
+        return images
+
+
+def record(sim, spec, seed, out, view):
+    from inspect_robots import eval as inspect_eval
+
+    from mrrobo.reward import outcomes_from_eval_log
+
+    task = build_task(spec, [seed])
+    policy = make_agent(
+        "http://127.0.0.1", f"trace-{seed}", {"teacher": True, "max_tool_calls": spec.max_tool_calls}, spec
+    )
+    policy.transport.inner.close()
+    policy.transport.inner = httpx.MockTransport(teacher_reply)
+    sim.set_scene(spec)
+    sim.privileged = True
+    sim.view = episode_view(view, spec.task_name, seed)
+    start = time.perf_counter()
+    logs = inspect_eval(
+        task,
+        policy,
+        sim,
+        seed=seed,
+        log_dir=str(out.parent / "inspect"),
+        store_frames=False,
+        store_actions=False,
+        store_records=False,
+    )
+    outcome = outcomes_from_eval_log(logs[0])[0]
+    if outcome.status != "scored" or not sim.actions or not policy.transport.clean:
+        raise RuntimeError(f"Cannot use teacher episode: {outcome}")
+    save(
+        out,
+        sim.actions,
+        sim.samples,
+        sim.frames,
+        seed=seed,
+        trial_seed=sim.trial_seed,
+        view=view,
+        seconds=time.perf_counter() - start,
+        success=outcome.success,
+    )
+
+
+class StockGroup(GroupSim):
+    """Same vector reset and acts. Original Lab control, Fabric and Gym camera paths."""
+
+    def _ensure_app(self):
+        ArenaEmbodiment._ensure_app(self)
+
+    _build_env_cfg = ArenaEmbodiment._build_env_cfg
+
+    def _configure_env(self, env_cfg):
+        self._layout_template = None
+        self._nominal_view = None
+
+    def _prepare_controls(self, sim):
+        pass
+
+
+class CheckedGroup(GroupSim):
+    """Compare complete joint command buffers before each post-settle physics substep."""
+
+    def _prepare_controls(self, sim):
+        super()._prepare_controls(sim)
+        self._checking = False
+
+    def _settle_group(self, indices, first):
+        import warp as wp
+        from isaac_sim_accelerator.control import PoseGraph
+
+        super()._settle_group(indices, first)
+        if self._checking:
+            return
+        self._checking = True
+        sim = self._env.unwrapped
+        graphs = [
+            term.apply_actions
+            for term in sim.action_manager._terms.values()
+            if isinstance(term.apply_actions, PoseGraph)
+        ]
+        if len(graphs) != 1:
+            raise RuntimeError("Expected exactly one active IK graph")
+        graph = graphs[0]
+        self.checked = 0
+        self.max_command_error = 0.0
+
+        def check():
+            graph()
+            if graph.disabled:
+                raise RuntimeError("IK graph fell back to stock")
+            buf = graph.targets._collection._joint_pos_target
+            accelerated = wp.to_torch(buf).clone()
+            graph.original()
+            reference = wp.to_torch(graph.targets._collection._joint_pos_target)
+            error = (accelerated - reference).abs().max().item()
+            if not np.isfinite(error):
+                raise RuntimeError("Nonfinite command")
+            self.checked += len(accelerated)
+            self.max_command_error = max(self.max_command_error, error)
+
+        graph.term.apply_actions = check
+
+
+def replay(sim, spec, path, out, profile, tail):
+    trace = np.load(path, allow_pickle=False)
+    seed, trial = int(trace["seed"]), int(trace["trial_seed"])
+    scene = build_task(spec, [seed]).scenes[0]
+    width = sim._num_envs
+    sim.bind(spec, width, None)
+    for lane in sim.lanes:
+        lane.view = episode_view(str(trace["view"]), spec.task_name, seed)
+    sim.reset({i: (scene, trial) for i in range(width)})
+    frames = {}
+    steps = set(trace["frame_steps"].tolist())
+    samples = [state(sim, [None] * width)]
+    actions = trace["actions"]
+    if tail and trace["end"][-1, 0] == 1:
+        # A small timing change should be distinguishable from a missed grasp.
+        # Report the exact terminal step even if success occurs during this extension.
+        actions = np.concatenate((actions, np.repeat(actions[-1:], tail, axis=0)))
+    active = set(range(width))
+    t = time.perf_counter()
+    profiling = False
+    for step, action in enumerate(actions):
+        if profile and step == profile[0]:
+            sim._torch.cuda.cudart().cudaProfilerStart()
+            profiling = True
+        if profiling and step == profile[1]:
+            sim._torch.cuda.cudart().cudaProfilerStop()
+            profiling = False
+        if step in steps:
+            sim.image(0)
+            frames[step] = sim.frames
+        # Replay in all lanes. Only compare up to each lane's first terminal step.
+        results = sim.step(dict.fromkeys(range(width), action))
+        samples.append(state(sim, list(results.values())))
+        active.difference_update(i for i, r in results.items() if r.terminated or r.truncated)
+        if not active:
+            break
+    if profiling:
+        sim._torch.cuda.cudart().cudaProfilerStop()
+    elapsed = time.perf_counter() - t
+    if isinstance(sim, CheckedGroup):
+        print("IK commands checked", sim.checked, "max absolute error", sim.max_command_error, flush=True)
+        if not sim.checked or sim.max_command_error:
+            raise AssertionError("IK command mismatch")
+    save(
+        out,
+        actions[: len(samples) - 1],
+        samples,
+        frames,
+        seed=seed,
+        trial_seed=trial,
+        seconds=elapsed,
+        sim_s=sim.sim_s,
+        state_s=sim.state_s,
+        render_s=sim.render_s,
+        reset_s=sim.reset_s,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=["record", "stock", "rollout"])
+    parser.add_argument("--tasks", nargs="+", default=["banana_in_bowl"])
+    parser.add_argument("--seeds", nargs="+", type=int, default=[100])
+    parser.add_argument("--view", choices=["nominal", "mixed", "random"], default="mixed")
+    parser.add_argument("--input", type=Path)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--width", type=int, default=8)
+    parser.add_argument(
+        "--profile",
+        type=int,
+        nargs=2,
+        metavar=("START", "STOP"),
+        help="wrap this range of replay steps in CUDA profiler start/stop",
+    )
+    parser.add_argument(
+        "--check-control",
+        action="store_true",
+        help="require identical stock and accelerated joint commands during policy steps",
+    )
+    parser.add_argument(
+        "--tail", type=int, default=0, help="repeat last target after a stock success for this many steps"
+    )
+    args = parser.parse_args()
+    if args.profile and not 0 <= args.profile[0] < args.profile[1]:
+        parser.error("profile range should be nonempty and nonnegative")
+    if args.check_control and args.mode != "rollout":
+        parser.error("--check-control requires rollout")
+    if args.tail < 0 or args.width < 1:
+        parser.error("width must be positive and tail cannot be negative")
+    root = Path("harbor/droid")
+    first = root / args.tasks[0]
+    if args.mode == "record":
+        sim = Reference(first)
+    else:
+        if not args.input:
+            parser.error("supply --input pointing to the stock recordings")
+        cls = StockGroup if args.mode == "stock" else CheckedGroup if args.check_control else GroupSim
+        sim = cls(first, args.width)
+    try:
+        for task in args.tasks:
+            spec = SceneSpec.load(root / task)
+            for seed in args.seeds:
+                name = f"{task}-{seed}.npz"
+                out = args.out / name
+                if out.exists():
+                    raise FileExistsError(out)
+                if args.mode == "record":
+                    record(sim, spec, seed, out, args.view)
+                else:
+                    replay(sim, spec, args.input / name, out, args.profile, args.tail)
+    except BaseException:
+        # Some Kit releases exit directly from app.close(). Preserve the original failure in logs.
+        import traceback
+
+        traceback.print_exc()
+        raise
+    finally:
+        sim.close()
+
+
+if __name__ == "__main__":
+    main()

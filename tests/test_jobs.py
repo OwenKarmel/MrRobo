@@ -60,3 +60,76 @@ def test_worker_pool_restarts_exited_workers(tmp_path):
     pool.procs["g0w0"].wait()
     with pytest.raises(RuntimeError, match="3 worker exits"):
         pool.check()
+
+
+def test_native_backend_is_scoped_to_grouped_policy_workers(tmp_path, monkeypatch):
+    import os
+
+    import pytest
+
+    from mrrobo.config import RunConfig, WorkersConfig
+    from mrrobo.train.loop import WorkerPool
+
+    with pytest.raises(ValueError, match="rollout_lanes"):
+        WorkersConfig(rollout_backend="batched")
+    with pytest.raises(ValueError, match="rollout_backend"):
+        WorkersConfig(rollout_backend="accelerated", rollout_lanes=8)
+    monkeypatch.delenv("ISAAC_PHYSX_BACKEND", raising=False)
+    monkeypatch.setattr(WorkerPool, "_spawn", lambda *a: None)
+    for backend in ("stock", "graphs", "batched"):
+        workers = WorkersConfig(per_gpu={1: 1}, worker_python="worker", rollout_lanes=8, rollout_backend=backend)
+        cfg = RunConfig(name="pool", workers=workers)
+        for teacher in (True, False):
+            pool = WorkerPool(cfg, "http://x", tmp_path, teacher_only=teacher)
+            cmd, env, _ = pool._spawn_args["g1w0"]
+            assert env["CUDA_VISIBLE_DEVICES"] == "1"
+            assert ("--rollout-lanes" in cmd) == (not teacher)
+            if teacher or backend == "stock":
+                assert cmd[:3] == ["worker", "-m", "mrrobo.train.worker"]
+                assert "ISAAC_PHYSX_BACKEND" not in env
+            else:
+                assert cmd[:9] == ["worker", "-m", "isaac_sim_accelerator", "worker", "-u", "-m",
+                                   "isaac_sim_accelerator.lab", "-m", "mrrobo.train.worker"]
+                assert env["ISAAC_PHYSX_BACKEND"] == backend
+                assert env["EHSBENCH_PREFILL_LAYOUTS"] == "0"
+    assert "ISAAC_PHYSX_BACKEND" not in os.environ
+
+
+def test_group_lease_is_atomic_and_does_not_mix_prompts():
+    async def scenario():
+        q = JobQueue()
+        await q.submit([Job("a", "g", "A", 0, "a"), Job("b", "g", "A", 1, "b"),
+                        Job("c", "h", "A", 0, "c"), Job("d", "g", "A", 0, "d"),
+                        Job("e", "g", "A", 0, "e", agent={"view": "random"}),
+                        Job("f", "g", "B", 0, "f"), Job("g", "g", "A", 0, "g")])
+        batch = await q.next_group("w", 2)
+        assert [j["job_id"] for j in batch] == ["a", "d"]
+        assert [j["job_id"] for j in await q.next_group("w2", 8)] == ["b"]
+        assert q.release_worker("w") == 2
+        retry = await q.next_group("w3", 8)
+        assert {j["episode_key"] for j in retry} == {"a-r1", "d-r1", "g"}
+        assert q.release_worker("w3") == 3
+        assert (await q.next("w4"))["episode_key"] == "g-r1"
+
+    asyncio.run(scenario())
+
+
+def test_old_poll_and_stale_result_cannot_take_a_replacement_lease():
+    async def scenario():
+        q = JobQueue()
+        first_poll = asyncio.create_task(q.next_group("w", 8))
+        await asyncio.sleep(0)
+        assert q.release_worker("w") == 0
+        await q.submit([Job("a", "g", "A", 0, "k")])
+        assert await first_poll == []
+        job = await q.next("w")
+        assert q.release_worker("w") == 1
+        retry = await q.next("w")
+        q.complete({**job, "status": "scored", "worker": "w"})
+        q.complete({**retry, "status": "scored", "worker": "other"})
+        q.complete({**retry, "status": "policy_error", "worker": "w"})
+        results = await q.wait_all(["a"], 5)
+        assert results["a"]["status"] == "policy_error"
+        assert results["a"]["episode_key"] == "k-r1"
+
+    asyncio.run(scenario())

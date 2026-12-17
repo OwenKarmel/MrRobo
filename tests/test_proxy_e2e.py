@@ -67,7 +67,8 @@ class ScriptedSampler:
     async def wake(self): ...
 
 
-def test_agent_episode_through_proxy(renderer, tmp_path):
+@pytest.mark.parametrize("compact", [False, True])
+def test_agent_episode_through_proxy(renderer, tmp_path, compact):
     from fastapi.testclient import TestClient
     from inspect_robots import Scene, Task
     from inspect_robots import eval as inspect_eval
@@ -83,6 +84,10 @@ def test_agent_episode_through_proxy(renderer, tmp_path):
     key = "w0/ep1"
     policy = LLMAgentPolicy(model="mrrobo", base_url="http://testserver/v1", api_key_env="K", env={"K": key},
                             transport=_Bridge(client), max_llm_calls=15, image_horizon=None, depth="off")
+    if compact:
+        from mrrobo.proxy.history import PrefixClient
+
+        policy._client = PrefixClient(policy._client)
     task = Task(name="reach", scenes=[Scene(id="s0", instruction="reach the cube", init_seed=0, metadata={"seed": 0})],
                 scorer=episode_scorers(), max_steps=50)
     logs = inspect_eval(task, policy, "cubepick", log_dir=str(tmp_path / "logs"))

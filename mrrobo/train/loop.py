@@ -19,6 +19,7 @@ import random
 import subprocess
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -59,7 +60,7 @@ class WorkerPool:
     ``max_restarts`` exits in total ends the run."""
 
     def __init__(self, cfg: RunConfig, proxy_url: str, log_dir: Path,
-                 on_restart: Any = None, max_restarts: int = 20):
+                 on_restart: Any = None, max_restarts: int = 20, *, teacher_only: bool = False):
         self.procs: dict[str, subprocess.Popen] = {}
         self._spawn_args: dict[str, tuple[list[str], dict[str, str], Path]] = {}
         self.on_restart = on_restart
@@ -72,6 +73,14 @@ class WorkerPool:
                 env = {**os.environ, "CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": str(gpu)}
                 cmd = [cfg.workers.worker_python, "-m", "mrrobo.train.worker", "--proxy", proxy_url, "--worker-id", wid,
                        "--log-root", str(log_dir.parent / "eval_logs")]
+                if cfg.workers.rollout_lanes > 1 and not teacher_only:
+                    cmd.extend(["--rollout-lanes", str(cfg.workers.rollout_lanes)])
+                    if cfg.workers.rollout_backend != "stock":
+                        # exec the worker with the native adapter in its process only.
+                        env["ISAAC_PHYSX_BACKEND"] = cfg.workers.rollout_backend
+                        env["EHSBENCH_PREFILL_LAYOUTS"] = "0"
+                        cmd = [cmd[0], "-m", "isaac_sim_accelerator", cmd[0], "-u", "-m",
+                               "isaac_sim_accelerator.lab", *cmd[1:]]
                 self._spawn_args[wid] = (cmd, env, log_dir / f"{wid}.log")
                 self._spawn(wid)
 
@@ -94,13 +103,31 @@ class WorkerPool:
             self._spawn(wid)
 
     def stop(self) -> None:
-        for p in self.procs.values():
-            p.terminate()
-        for p in self.procs.values():
+        self._stop(list(self.procs))
+
+    def _stop(self, workers: list[str]) -> None:
+        for wid in workers:
+            self.procs[wid].terminate()
+        for wid in workers:
+            p = self.procs[wid]
             try:
                 p.wait(timeout=60)
             except subprocess.TimeoutExpired:
                 p.kill()
+                p.wait()
+
+    @contextmanager
+    def release_gpu(self, gpu: int):
+        """Only between rounds, after all planned and spare jobs have drained."""
+        workers = [wid for wid, (_, env, _) in self._spawn_args.items() if env["CUDA_VISIBLE_DEVICES"] == str(gpu)]
+        self._stop(workers)
+        for wid in workers:
+            if self.on_restart is not None:
+                self.on_restart(wid)
+        # Resume only on success. RLRun.stop cleans up any remaining processes on failure.
+        yield
+        for wid in workers:
+            self._spawn(wid)
 
 
 def load_schedule(path: str | Path) -> list[dict[str, Any]]:
@@ -155,6 +182,7 @@ class RLRun:
             temperature=cfg.sampling.temperature,
             max_model_len=cfg.sampling.max_model_len,
             episodes_dir=self.run_dir / "episodes",
+            image_workers=min(8, cfg.workers.rollout_lanes),
         )
         self.app = make_app(self.proxy)
         self.trainer = None
@@ -193,7 +221,7 @@ class RLRun:
         self._server = asyncio.create_task(self._serve())
         await asyncio.sleep(2)
         self._pool = WorkerPool(self.cfg, self.proxy_url, self.run_dir / "workers",
-                                on_restart=self.proxy.jobs.release_worker)
+                                on_restart=self.proxy.jobs.release_worker, teacher_only=self.teacher_only)
         if self.cfg.model.init_adapter and not self.teacher_only:
             await self.proxy.wake(("init", str(self.cfg.model.init_adapter)))
 
@@ -274,6 +302,8 @@ class RLRun:
         malformed = sum(r["outcome"].malformed_calls for r in records)
         return {
             "episodes": len(records),
+            "scored": sum(r["outcome"].status == "scored" for r in records),
+            "policy_errors": sum(r["outcome"].status == "policy_error" for r in records),
             "success": sum(r["outcome"].success for r in records) / n,
             "partial": sum(r["outcome"].partial_score for r in records) / n,
             "reach": sum(r["outcome"].reach for r in records) / n,
@@ -366,6 +396,9 @@ class RLRun:
         paths = {r["job"].episode_key: r["path"] for r in records}
         batch = [TrainEpisode(paths[k], a) for k, a in advantages.items()]
 
+        logger.info("step %d: %d attempts in %.1fs, %d training episodes, %d dropped groups",
+                    step, len(records), rollout_s, len(batch), dropped)
+        sleep_start = time.monotonic()
         await self.proxy.sleep()
         t1 = time.monotonic()
         stats: dict[str, Any] = {}
@@ -377,7 +410,14 @@ class RLRun:
                 if cfg.train.start_step and state.exists():
                     self.trainer.load_optimizer(state)
                     logger.info("optimizer state from %s", state)
-            stats = self.trainer.train_step(batch, cfg.train.importance_ratio_clip, cfg.train.loss, cfg.train.cispo_max_ratio)
+            if cfg.workers.gradient_gpu is not None and len(batch) > 1:
+                from mrrobo.train.parallel import parallel_step
+
+                with self._pool.release_gpu(cfg.workers.gradient_gpu):
+                    stats = parallel_step(self.trainer, cfg, batch)
+            else:
+                stats = self.trainer.train_step(batch, cfg.train.importance_ratio_clip, cfg.train.loss,
+                                                cfg.train.cispo_max_ratio)
             adapter_dir = self.trainer.save_adapter(self.run_dir / "adapters" / f"step{step + 1:03d}")
             self.trainer.offload()
             self.trainer.save_optimizer(self.run_dir / "optimizer" / f"step{step + 1:03d}.pt")
@@ -385,10 +425,16 @@ class RLRun:
         else:
             await self.proxy.wake()
         tokens = [json.loads((r["path"] / "episode.json").read_text())["num_tokens"] for r in records if r["path"]]
+        summary = self.summarize(records)
+        done = time.monotonic()
+        elapsed = done - t0
         self._log({
-            "step": step, **self.summarize(records), "groups_dropped": dropped, "train_episodes": len(batch),
-            "rollout_s": rollout_s, "train_s": time.monotonic() - t1,
+            "step": step, **summary, "groups_dropped": dropped, "train_episodes": len(batch),
+            "rollout_s": rollout_s, "train_s": done - t1, "step_s": elapsed, "sampler_sleep_s": t1 - sleep_start,
+            "infra_errors": (len(groups) + topped_up) * cfg.train.group_size - len(records),
             "episodes_per_hour": len(records) / max(rollout_s, 1e-6) * 3600,
+            "scored_per_hour": summary["scored"] / max(rollout_s, 1e-6) * 3600,
+            "train_episodes_per_hour": len(batch) / max(elapsed, 1e-6) * 3600,
             "mean_tokens": sum(tokens) / max(len(tokens), 1), "curriculum": self.curriculum.state(),
             "promoted": promoted, "groups": len(groups), "topped_up": topped_up,
             "spares_used": self._spares_used, "hours": (time.monotonic() - self.started) / 3600,

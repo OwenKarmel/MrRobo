@@ -30,6 +30,11 @@ class TrainEpisode:
     advantage: float
 
 
+def sampled_tokens(episodes: list[TrainEpisode]) -> int:
+    """CISPO's denominator spans the entire step, even on a second gradient worker."""
+    return sum(json.loads((ep.path / "episode.json").read_text())["num_sampled"] for ep in episodes)
+
+
 def load_episode(path: Path) -> dict[str, Any]:
     from PIL import Image
 
@@ -72,6 +77,9 @@ class LocalTrainer:
         gradient_checkpointing: bool,
         device: str = "cuda",
         init_adapter: str | None = None,
+        torch_delta_scan: bool = False,
+        inplace_lora: bool = False,
+        offload_activations: bool = False,
     ):
         import torch
         from peft import LoraConfig, PeftModel, get_peft_model
@@ -79,6 +87,9 @@ class LocalTrainer:
 
         self.torch = torch
         self.device = device
+        self.torch_delta_scan = torch_delta_scan
+        self.inplace_lora = inplace_lora
+        self.offload_activations = offload_activations
         self.processor = AutoProcessor.from_pretrained(base_model, revision=revision)
         model = AutoModelForImageTextToText.from_pretrained(base_model, revision=revision, dtype=torch.bfloat16)
         if init_adapter:
@@ -149,14 +160,32 @@ class LocalTrainer:
         cispo_max_ratio: float = 2.0,
     ) -> dict[str, float]:
         """One optimizer step over all episodes (gradient accumulation, one episode per micro-batch)."""
+        totals = self.accumulate(episodes, sampled_tokens(episodes), ratio_clip, loss_kind, cispo_max_ratio)
+        return self.apply_gradients(totals, len(episodes))
+
+    def accumulate(
+        self, episodes: list[TrainEpisode], step_tokens: int, ratio_clip: float | None,
+        loss_kind: str, cispo_max_ratio: float,
+    ) -> dict[str, float]:
+        """Return unnormalized statistics. Keep gradients unclipped until every shard has finished."""
+        from mrrobo.train.delta_scan import use_torch_scan
+        from mrrobo.train.memory import inplace_lora, offload_activations
+
+        with (use_torch_scan(self.torch_delta_scan, self.model),
+              inplace_lora(self.inplace_lora, self.model),
+              offload_activations(self.offload_activations)):
+            return self._accumulate(episodes, step_tokens, ratio_clip, loss_kind, cispo_max_ratio)
+
+    def _accumulate(
+        self, episodes: list[TrainEpisode], step_tokens: int, ratio_clip: float | None,
+        loss_kind: str, cispo_max_ratio: float,
+    ) -> dict[str, float]:
         torch = self.torch
         self.to_device()
         self.model.train()
         self.optimizer.zero_grad(set_to_none=True)
         totals = {"loss": 0.0, "tokens": 0.0, "mean_ratio": 0.0, "kl_sampler_learner": 0.0, "clipped_frac": 0.0}
-        # CISPO averages over every sampled token of the step.
-        step_tokens = float(sum(json.loads((e.path / "episode.json").read_text())["num_sampled"] for e in episodes))
-        for item in episodes:
+        for i, item in enumerate(episodes, start=1):
             ep = load_episode(item.path)
             logp, sampler, mask = self._token_logprobs(ep)
             adv = torch.full_like(logp, item.advantage)
@@ -165,14 +194,20 @@ class LocalTrainer:
             else:
                 loss, stats = importance_sampling_loss(logp, sampler, adv, mask, ratio_clip)
             loss.backward()
-            totals["loss"] += float(loss)
+            totals["loss"] += float(loss.detach())
             totals["tokens"] += stats["tokens"]
             totals["mean_ratio"] += stats["mean_ratio"] * stats["tokens"]
             totals["kl_sampler_learner"] += stats["kl_sampler_learner"] * stats["tokens"]
             totals["clipped_frac"] += stats.get("clipped_frac", 0.0) * stats["tokens"]
+            if i % 4 == 0 or i == len(episodes):
+                logger.info("Accumulated %d/%d local episodes, %d sampled tokens", i, len(episodes), totals["tokens"])
+        return totals
+
+    def apply_gradients(self, totals: dict[str, float], count: int) -> dict[str, float]:
+        torch = self.torch
         n_tok = max(totals["tokens"], 1.0)
         grad_norm = torch.nn.utils.clip_grad_norm_(
-            [p for p in self.model.parameters() if p.requires_grad], self.max_grad_norm
+            [p for p in self.model.parameters() if p.requires_grad], self.max_grad_norm, error_if_nonfinite=True
         )
         self.optimizer.step()
         return {
@@ -182,7 +217,7 @@ class LocalTrainer:
             "kl_sampler_learner": totals["kl_sampler_learner"] / n_tok,
             "clipped_frac": totals["clipped_frac"] / n_tok,
             "grad_norm": float(grad_norm),
-            "episodes": len(episodes),
+            "episodes": count,
         }
 
     def sft_epoch(self, paths: list[Path], batch_episodes: int = 8) -> float:
@@ -275,6 +310,9 @@ def make_trainer(cfg: Any, learning_rate: float | None = None, init_adapter: str
         weight_decay=cfg.train.weight_decay,
         max_grad_norm=cfg.train.max_grad_norm,
         gradient_checkpointing=cfg.train.gradient_checkpointing,
+        torch_delta_scan=cfg.train.torch_delta_scan,
+        inplace_lora=cfg.train.inplace_lora,
+        offload_activations=cfg.train.offload_activations,
         device="cuda",
         init_adapter=cfg.model.init_adapter if init_adapter == "config" else init_adapter,
     )

@@ -6,6 +6,7 @@ implement the same :class:`Sampler` protocol, so nothing else changes.
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import logging
 import uuid
@@ -49,6 +50,18 @@ def collapse_image_pads(token_ids: list[int], image_pad_id: int) -> list[int]:
     return out
 
 
+def image_key(image: Image.Image) -> str:
+    """Cache a pixel-derived vLLM key on each immutable decoded RGB episode frame."""
+    key = getattr(image, "_mrrobo_vllm_key", None)
+    if key is None:
+        if image.mode != "RGB":
+            raise ValueError("Expected a decoded RGB frame")
+        digest = hashlib.sha256(image.tobytes()).hexdigest()
+        key = f"mrrobo-rgb-{image.width}x{image.height}-{digest}"
+        image._mrrobo_vllm_key = key
+    return key
+
+
 class LocalVLLMSampler:
     """vLLM ``AsyncLLM`` with runtime LoRA loading and sleep mode."""
 
@@ -64,10 +77,28 @@ class LocalVLLMSampler:
         gpu_memory_utilization: float = 0.55,
         max_images: int = 40,
         max_num_seqs: int | None = None,
+        reuse_images: bool = False,
+        prompt_lookup_tokens: int = 0,
+        prompt_lookup_backend: str = "ngram",
+        max_num_batched_tokens: int | None = None,
     ):
         from vllm import AsyncEngineArgs
         from vllm.v1.engine.async_llm import AsyncLLM
 
+        options: dict[str, Any] = {}
+        if max_num_seqs is not None:
+            options["max_num_seqs"] = max_num_seqs
+        if max_num_batched_tokens is not None:
+            options["max_num_batched_tokens"] = max_num_batched_tokens
+        if prompt_lookup_tokens:
+            # Reuse repeated spans of the tool-call syntax. The active LoRA policy
+            # verifies every draft, and supplies the log probabilities for GRPO.
+            options["speculative_config"] = {
+                "method": prompt_lookup_backend,
+                "num_speculative_tokens": prompt_lookup_tokens,
+                "prompt_lookup_min": 2,
+                "prompt_lookup_max": 8,
+            }
         args = AsyncEngineArgs(
             model=model,
             revision=revision,
@@ -79,9 +110,10 @@ class LocalVLLMSampler:
             max_model_len=max_model_len,
             gpu_memory_utilization=gpu_memory_utilization,
             limit_mm_per_prompt={"image": max_images, "video": 0},
-            **({"max_num_seqs": max_num_seqs} if max_num_seqs else {}),
+            **options,
         )
         self.engine = AsyncLLM.from_engine_args(args)
+        self.reuse_images = reuse_images
         self.image_pad_id = image_pad_id
         self.stop_token_ids = stop_token_ids
         self.adapter_name: str | None = None
@@ -107,14 +139,18 @@ class LocalVLLMSampler:
     ) -> SampleResult:
         from vllm import SamplingParams
         from vllm.inputs import TokensPrompt
+        from vllm.sampling_params import RequestOutputKind
 
         prompt: dict[str, Any] = {"prompt_token_ids": collapse_image_pads(prompt_ids, self.image_pad_id)}
         if images:
             prompt["multi_modal_data"] = {"image": images}
+            if self.reuse_images:
+                prompt["multi_modal_uuids"] = {"image": [image_key(im) for im in images]}
         params = SamplingParams(
             temperature=temperature,
             max_tokens=max_tokens,
             logprobs=0,
+            **({"output_kind": RequestOutputKind.FINAL_ONLY} if self.reuse_images else {}),
             stop_token_ids=self.stop_token_ids,
             skip_special_tokens=False,
         )
@@ -167,5 +203,9 @@ def make_sampler(cfg: Any, renderer: Any) -> Sampler:
         max_lora_rank=cfg.model.lora_rank,
         gpu_memory_utilization=cfg.sampling.gpu_memory_utilization,
         max_num_seqs=cfg.sampling.max_num_seqs,
+        prompt_lookup_tokens=cfg.sampling.prompt_lookup_tokens,
+        prompt_lookup_backend=cfg.sampling.prompt_lookup_backend,
+        max_num_batched_tokens=cfg.sampling.max_num_batched_tokens,
+        reuse_images=cfg.workers.rollout_lanes > 1,
         max_images=cfg.sampling.max_images,
     )

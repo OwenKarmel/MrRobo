@@ -73,13 +73,22 @@ def layout_key(parts: Any) -> str:
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:12]
 
 
-def cached_layouts(name: str, solve: Any) -> list[dict[str, Any]]:
-    """The layouts saved as ``name``, or ``solve()``'s, saved. One process solves; others wait for it."""
+def layout_cache_name(spec: SceneSpec, names, block: int) -> str:
+    key = [spec.arena_env, list(spec.arena_args), spec.embodiment, sorted(names), LAYOUT_BLOCK]
+    return f"{spec.task_name}-{layout_key(key)}-{block}"
+
+
+def layout_cache_path(name: str) -> Path:
     root = Path(os.environ.get("MRROBO_LAYOUT_CACHE") or
                 Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mrrobo/layouts")
-    root.mkdir(parents=True, exist_ok=True)
-    path = root / f"{name}.json"
-    with (root / f"{name}.lock").open("w") as lock:
+    return root / f"{name}.json"
+
+
+def cached_layouts(name: str, solve: Any) -> list[dict[str, Any]]:
+    """The layouts saved as ``name``, or ``solve()``'s, saved. One process solves; others wait for it."""
+    path = layout_cache_path(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix(".lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not path.exists():
             tmp = path.with_suffix(".tmp")
@@ -88,9 +97,9 @@ def cached_layouts(name: str, solve: Any) -> list[dict[str, Any]]:
     return json.loads(path.read_text())
 
 
-def arena_argv(spec: SceneSpec) -> list[str]:
+def arena_argv(spec: SceneSpec, num_envs: int = 1) -> list[str]:
     """Arena CLI arguments that build ``spec``'s environment with ``spec.embodiment``."""
-    argv = ["--num_envs", "1", "--enable_cameras"]
+    argv = ["--num_envs", str(num_envs), "--enable_cameras"]
     if spec.arena_env.startswith("spec:"):
         return argv + ["--env_spec", str(graph_spec_with_embodiment(spec.arena_env, spec.embodiment))]
     return argv + [spec.arena_env, *spec.arena_args, "--embodiment", spec.embodiment]
@@ -273,10 +282,11 @@ class ArenaEmbodiment:
         if self.view["mode"] == "nominal":
             sensor.set_world_poses(self._nominal_view[1], self._nominal_view[2], convention="ros")
             return
-        root_pos, root_quat = self._root()
+        robot = self._scene()["robot"].data
+        origins = list(zip(geo.to_np(robot.root_pos_w), geo.to_np(robot.root_quat_w), strict=True))
         pts = random_view(np.random.default_rng(self.view["seed"]), self.view["mode"] == "held_out")
-        eye, target = (torch.as_tensor(root_pos + geo.quat_rotate(root_quat, p), dtype=torch.float32,
-                                       device=self.device).reshape(1, 3) for p in pts)
+        eye, target = (torch.as_tensor(np.stack([pos + geo.quat_rotate(quat, p) for pos, quat in origins]),
+                                       dtype=torch.float32, device=self.device) for p in pts)
         sensor.set_world_poses_from_view(eye, target)
 
     def _drive_to(self, env: Any, target: np.ndarray) -> None:
@@ -301,6 +311,15 @@ class ArenaEmbodiment:
         self._tracker = SubtaskTracker(spec)
         self._progress = ProgressTracker(spec)
 
+    _num_envs = 1
+
+    def _build_env_cfg(self, builder: Any):
+        """Build the construction placement pool and scene configuration."""
+        return builder.build_env_cfg()
+
+    def _configure_env(self, env_cfg: Any) -> None:
+        """Optional scene configuration before Gym registration."""
+
     def _ensure_env(self) -> Any:
         key = (self.spec.arena_env, self.spec.arena_args, self.spec.embodiment)
         if self._env is not None and self._env_key == key:
@@ -318,7 +337,7 @@ class ArenaEmbodiment:
         from mrrobo.embodiments.cameras import add_cameras
         from mrrobo.embodiments.ik_layer import read_action_map, set_tcp_offset
 
-        argv = arena_argv(self.spec)
+        argv = arena_argv(self.spec, self._num_envs)
         # Arena's parser reads sys.argv while it is built (graph specs register their override flags).
         saved, sys.argv = sys.argv, ["mrrobo", *argv]
         try:
@@ -326,7 +345,7 @@ class ArenaEmbodiment:
         finally:
             sys.argv = saved
         builder = get_arena_builder_from_cli(args)
-        env_cfg, env_kwargs = builder.build_env_cfg()
+        env_cfg, env_kwargs = self._build_env_cfg(builder)
         env_cfg.episode_length_s = EPISODE_LENGTH_S
         recorders = getattr(env_cfg, "recorders", None)
         if recorders is not None:  # Arena names the file to the second: parallel workers collide on its lock
@@ -334,6 +353,7 @@ class ArenaEmbodiment:
             recorders.dataset_filename = f"dataset_pid{os.getpid()}_{next(_ENV_BUILDS)}"
         set_tcp_offset(env_cfg)
         add_cameras(env_cfg, self.spec.cameras)
+        self._configure_env(env_cfg)
         env = builder.make_registered(env_cfg=env_cfg, env_kwargs=env_kwargs)
         self._env, self._env_key, self._amap = env, key, read_action_map(env)
         self._local_points = {}
@@ -519,7 +539,8 @@ class ArenaEmbodiment:
         import time
 
         Path(root).mkdir(parents=True, exist_ok=True)
-        path = Path(root) / f"{self.spec.task_name}-s{seed}-{time.strftime('%Y%m%d_%H%M%S')}-{os.getpid()}.jsonl"
+        lane = getattr(self, "_log_suffix", "")
+        path = Path(root) / f"{self.spec.task_name}{lane}-s{seed}-{time.strftime('%Y%m%d_%H%M%S')}-{os.getpid()}.jsonl"
         self._state_log = path.open("w", buffering=1)  # line-buffered: a killed worker loses nothing
         local = {g.object: self._surface_points_local(g.object) for g in self.spec.goals}
         self._state_log.write(json.dumps({"kind": "header", "task": self.spec.task_name, "seed": seed,
@@ -744,15 +765,25 @@ class ArenaEmbodiment:
         assets = {a.name: a for a in pool.objects}
 
         def solve() -> list[dict[str, Any]]:
-            pool._base_placement_seed, pool._num_seeded_solves = block, 0
-            pool._env_pools[0] = EnvLayoutPool([])
-            pool._solve_and_store(LAYOUT_BLOCK)
+            # Homogeneous DROID clones share one prompt. Generate exactly the same
+            # block as the scalar worker, independently of group width.
+            from copy import copy
+
+            scalar = pool
+            if pool.num_envs > 1:
+                scalar = copy(pool)
+                scalar._num_envs = 1
+                scalar._env_pools = [EnvLayoutPool([])]
+                # The placer's candidate generator retains the original params
+                # object. The seed must reach it as well as the outer solver.
+            scalar._base_placement_seed, scalar._num_seeded_solves = block, 0
+            scalar._env_pools[0] = EnvLayoutPool([])
+            scalar._solve_and_store(LAYOUT_BLOCK)
             return [{"positions": {a.name: [float(v) for v in xyz] for a, xyz in r.positions.items()},
                      "orientations": {a.name: float(yaw) for a, yaw in r.orientations.items()},
-                     "valid": bool(r.success)} for r in pool._env_pools[0].layouts]
+                     "valid": bool(r.success)} for r in scalar._env_pools[0].layouts]
 
-        key = [self.spec.arena_env, list(self.spec.arena_args), self.spec.embodiment, sorted(assets), LAYOUT_BLOCK]
-        row = cached_layouts(f"{self.spec.task_name}-{layout_key(key)}-{block}", solve)[index]
+        row = cached_layouts(layout_cache_name(self.spec, assets, block), solve)[index]
         self._layout_template = getattr(self, "_layout_template", None) or pool._env_pools[0].layouts[0].validation_results
         pool._env_pools[0] = EnvLayoutPool([PlacementResult(
             validation_results=self._layout_template, final_loss=0.0, attempts=1,
@@ -828,8 +859,6 @@ class ArenaEmbodiment:
         logger.warning("objects still moving after %d settle steps", SETTLE_MAX_STEPS)
 
     def step(self, action: Any) -> Any:
-        from inspect_robots import StepResult
-
         env = self._ensure_env()
         target = np.clip(
             np.asarray(action.data, dtype=np.float64),
@@ -837,6 +866,11 @@ class ArenaEmbodiment:
             np.asarray(self.spec.workspace_high),
         )
         _, _, terminated, truncated, _ = env.step(self._native_action(target))
+        return self._step_result(terminated, truncated)
+
+    def _step_result(self, terminated: Any, truncated: Any) -> Any:
+        from inspect_robots import StepResult
+
         self._env_step += 1
         world = self._world_state()
         flags = self._tracker.update(world)

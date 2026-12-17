@@ -1,0 +1,121 @@
+"""Measure local RLRun rollouts with the normal policy, token logs and reward. No optimizer updates."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import time
+from dataclasses import asdict, replace
+from pathlib import Path
+
+from mrrobo.config import dump_config, load_config
+from mrrobo.train.loop import RLRun
+
+
+async def benchmark(args):
+    cfg = load_config(args.config)
+    if not args.adapter.is_dir():
+        raise FileNotFoundError(args.adapter)
+    cfg = replace(
+        cfg,
+        name=args.out.name,
+        out_dir=str(args.out.parent),
+        model=replace(cfg.model, init_adapter=str(args.adapter.resolve())),
+        train=replace(cfg.train, schedule=None),
+    )
+    if args.lanes or args.workers or args.backend:
+        cfg = replace(
+            cfg,
+            workers=replace(
+                cfg.workers,
+                rollout_lanes=args.lanes or cfg.workers.rollout_lanes,
+                rollout_backend=args.backend or cfg.workers.rollout_backend,
+                per_gpu={args.sim_gpu: args.workers} if args.workers else cfg.workers.per_gpu,
+            ),
+        )
+    sampling = {
+        k: v
+        for k, v in {
+            "gpu_memory_utilization": args.memory,
+            "prompt_lookup_tokens": args.lookup,
+            "prompt_lookup_backend": args.lookup_backend,
+            "max_num_batched_tokens": args.batched_tokens,
+            "max_num_seqs": args.seqs,
+        }.items()
+        if v is not None
+    }
+    cfg = replace(cfg, sampling=replace(cfg.sampling, **sampling))
+    if args.port:
+        cfg = replace(cfg, proxy_port=args.port)
+    cfg.run_dir.mkdir(parents=True, exist_ok=False)
+    (cfg.run_dir / "config.yaml").write_text(dump_config(cfg))
+    run = RLRun(cfg)
+    size = args.size or cfg.train.group_size
+    workloads = [[(run._task_path(task), args.seed + trial) for task in args.tasks] for trial in range(args.repeats)]
+    start = time.monotonic()
+    await run.start()
+    print("Started sampler and workers in", time.monotonic() - start, flush=True)
+    try:
+        for i, groups in enumerate(workloads):
+            t0 = time.monotonic()
+            records = await run.rollouts(groups, size, f"bench{i}")
+            elapsed = time.monotonic() - t0
+            episodes = []
+            for record in records:
+                path = record["path"]
+                meta = json.loads((path / "episode.json").read_text()) if path else {}
+                episodes.append(
+                    dict(
+                        key=record["job"].episode_key,
+                        wall=record["wall_s"],
+                        reward=record["reward"],
+                        num_tokens=meta.get("num_tokens", 0),
+                        num_sampled=meta.get("num_sampled", 0),
+                        num_images=meta.get("num_images", 0),
+                        **record["outcome"].to_json(),
+                    )
+                )
+            scored = sum(e["status"] == "scored" for e in episodes)
+            metrics = {
+                "trial": i,
+                "elapsed": elapsed,
+                "requested": len(groups) * size,
+                "groups": groups,
+                "workers": asdict(cfg.workers),
+                "summary": run.summarize(records),
+                "scored_per_hour": scored * 3600 / elapsed,
+                "sampled_tokens_per_sec": sum(e["num_sampled"] for e in episodes) / elapsed,
+                "episodes": episodes,
+            }
+            with (cfg.run_dir / "report.jsonl").open("a") as f:
+                print(json.dumps(metrics, allow_nan=False), file=f)
+            print(json.dumps({k: v for k, v in metrics.items() if k != "episodes"}), flush=True)
+            if len(records) != metrics["requested"]:
+                raise RuntimeError("Infrastructure failures excluded some episodes. Check workers and report.jsonl")
+    finally:
+        run.stop()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=Path("configs/droid_corrections_grpo.yaml"))
+    parser.add_argument("--adapter", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--tasks", nargs="+", default=["banana_in_bowl", "bowl_in_bin", "clutter_pumpkin"])
+    parser.add_argument("--seed", type=int, default=100)
+    parser.add_argument("--workers", type=int)
+    parser.add_argument("--lanes", type=int)
+    parser.add_argument("--backend", choices=["stock", "graphs", "batched"])
+    parser.add_argument("--sim-gpu", type=int, default=1)
+    parser.add_argument("--memory", type=float)
+    parser.add_argument("--lookup", type=int, help="n-gram speculative tokens, 0 disables")
+    parser.add_argument("--lookup-backend", choices=["ngram", "ngram_gpu"])
+    parser.add_argument("--batched-tokens", type=int)
+    parser.add_argument("--seqs", type=int)
+    parser.add_argument("--size", type=int)
+    parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--port", type=int)
+    logging.basicConfig(level=logging.INFO)
+    asyncio.run(benchmark(parser.parse_args()))

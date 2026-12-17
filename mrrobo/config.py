@@ -39,9 +39,25 @@ class SamplingConfig:
     """Share of the learner GPU vLLM may claim (it must be free when the engine starts)."""
     max_num_seqs: int | None = None
     """vLLM's concurrent-sequence cap (None: vLLM's default); lower it with a small memory share."""
+    prompt_lookup_tokens: int = 0
+    """Number of n-gram draft tokens for exact rejection sampling by the policy. Zero disables it."""
+    prompt_lookup_backend: Literal["ngram", "ngram_gpu"] = "ngram"
+    """Where vLLM searches the existing prompt for matching token sequences."""
+    max_num_batched_tokens: int | None = None
+    """Optional vLLM prefill and decode token budget per scheduler iteration."""
     max_images: int = 40
     """vLLM's per-prompt image limit; with the full image history (``agent.image_horizon: null``) it
     must cover every observation's images over the task's whole tool-call budget."""
+
+    def __post_init__(self):
+        if type(self.prompt_lookup_tokens) is not int or self.prompt_lookup_tokens < 0:
+            raise ValueError("sampling.prompt_lookup_tokens must be a nonnegative integer")
+        if self.prompt_lookup_backend not in ("ngram", "ngram_gpu"):
+            raise ValueError("sampling.prompt_lookup_backend must be ngram or ngram_gpu")
+        if self.max_num_batched_tokens is not None and (
+            type(self.max_num_batched_tokens) is not int or self.max_num_batched_tokens < 1
+        ):
+            raise ValueError("sampling.max_num_batched_tokens must be a positive integer")
 
 
 @dataclass(frozen=True)
@@ -83,6 +99,12 @@ class TrainConfig:
     max_grad_norm: float = 1.0
     micro_batch_tokens: int = 16384
     gradient_checkpointing: bool = True
+    torch_delta_scan: bool = False
+    """Qwen3.5 training only. Use FP32 chunk math with linear-memory autograd for the scan."""
+    inplace_lora: bool = False
+    """Add a unit-scale FP32 LoRA branch directly to a fresh BF16 projection during GRPO."""
+    offload_activations: bool = False
+    """Store the long checkpointed hidden states in pinned host memory during GRPO."""
     drop_zero_variance_groups: bool = True
     importance_ratio_clip: float | None = None
     """None = plain token-level importance sampling (Tinker's ``importance_sampling`` loss)."""
@@ -110,9 +132,8 @@ class TrainConfig:
     start_step: int = 0
     """Resume a stopped run: the first step index to run (steps ``start_step .. steps - 1``). Point
     ``model.init_adapter`` at the stopped run's ``adapters/step<start_step:03d>`` and give the new run
-    its own ``name``. Schedule rows, episode tags and adapter names follow the step index, so the
-    continued steps get the seeds and names the stopped run would have used. Optimizer state is not
-    saved, so AdamW starts fresh."""
+    its own ``name`` for a fresh AdamW. A matching optimizer/<adapter name>.pt in the same run is
+    restored automatically. Schedule rows, episode tags and adapter names follow the step index."""
     start_spares_used: int = 0
     """Resume with a schedule: spare rows the stopped run already used (its last ``spares_used``)."""
 
@@ -211,6 +232,24 @@ class WorkersConfig:
     worker_python: str = "/data/owen/IsaacLab-Arena/.venv/bin/python"
     worker_image_digest: str | None = None
     episode_timeout_s: float = 900.0
+    gradient_gpu: int | None = None
+    """Optional second GPU. Release its simulators during GRPO updates and sum LoRA gradients."""
+    rollout_lanes: int = 1
+    """Maximum same-seed DROID attempts per Isaac process. One preserves the scalar worker."""
+    rollout_backend: Literal["stock", "graphs", "batched"] = "stock"
+    """GPU PhysX path for grouped workers. Native options require a matching accelerator build."""
+
+    def __post_init__(self):
+        if self.gradient_gpu is not None and (
+            type(self.gradient_gpu) is not int or self.gradient_gpu < 0 or self.gradient_gpu == self.learner_gpu
+        ):
+            raise ValueError("workers.gradient_gpu must be a GPU index different from learner_gpu")
+        if type(self.rollout_lanes) is not int or self.rollout_lanes < 1:
+            raise ValueError("workers.rollout_lanes must be a positive integer")
+        if self.rollout_backend not in ("stock", "graphs", "batched"):
+            raise ValueError("workers.rollout_backend must be stock, graphs or batched")
+        if self.rollout_backend != "stock" and self.rollout_lanes == 1:
+            raise ValueError("Native rollout backends require workers.rollout_lanes > 1")
 
 
 @dataclass(frozen=True)

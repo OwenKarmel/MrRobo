@@ -34,6 +34,7 @@ class JobQueue:
         self._inflight: dict[str, tuple[Job, str, float]] = {}
         self._results: dict[str, dict[str, Any]] = {}
         self._worker_task: dict[str, str] = {}
+        self._generation: dict[str, int] = {}
         self._cv = asyncio.Condition()
         self.max_attempts = max_attempts
 
@@ -43,21 +44,44 @@ class JobQueue:
             self._cv.notify_all()
 
     async def next(self, worker: str) -> dict[str, Any] | None:
+        jobs = await self.next_group(worker, 1)
+        return jobs[0] if jobs else None
+
+    async def next_group(self, worker: str, limit: int) -> list[dict[str, Any]]:
+        """Lease up to limit attempts of one prompt atomically. Never pad with another prompt."""
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        generation = self._generation.get(worker, 0)
         deadline = time.monotonic() + POLL_WAIT_S
         async with self._cv:
             while not self._pending:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    return None
+                    return []
                 try:
                     await asyncio.wait_for(self._cv.wait(), remaining)
                 except TimeoutError:
-                    return None
-            job = self._pick(worker)
-            job.attempts += 1
-            self._inflight[job.job_id] = (job, worker, time.monotonic())
-            self._worker_task[worker] = job.task_dir
-            return asdict(job)
+                    return []
+            # A disconnected long poll may still be waiting when a replacement
+            # worker takes over the same name after an update or Kit exit.
+            if generation != self._generation.get(worker, 0):
+                return []
+            first = self._pick(worker)
+            jobs = [first]
+            if limit > 1 and not first.agent.get("teacher"):
+                remaining = deque()
+                for job in self._pending:
+                    if (len(jobs) < limit and job.group_id == first.group_id and job.seed == first.seed
+                            and job.task_dir == first.task_dir and job.agent == first.agent):
+                        jobs.append(job)
+                    else:
+                        remaining.append(job)
+                self._pending = remaining
+            self._worker_task[worker] = first.task_dir
+            for job in jobs:
+                job.attempts += 1
+                self._inflight[job.job_id] = (job, worker, time.monotonic())
+            return [asdict(job) for job in jobs]
 
     def _pick(self, worker: str) -> Job:
         """Prefer a job whose task this worker's simulator already has loaded."""
@@ -79,10 +103,13 @@ class JobQueue:
 
     def complete(self, result: dict[str, Any]) -> None:
         job_id = result["job_id"]
-        entry = self._inflight.pop(job_id, None)
+        entry = self._inflight.get(job_id)
         if entry is None:
             return
-        job = entry[0]
+        job, owner, _ = entry
+        if result.get("worker", owner) != owner or result.get("episode_key", job.episode_key) != job.episode_key:
+            return
+        del self._inflight[job_id]
         if result.get("status") == "infra_error" and job.attempts < self.max_attempts:
             job.episode_key = f"{job.episode_key}-r{job.attempts}"
             self._pending.appendleft(job)
@@ -91,6 +118,7 @@ class JobQueue:
 
     def release_worker(self, worker: str) -> int:
         """Return a dead worker's in-flight jobs to the queue (as a retry); the count released."""
+        self._generation[worker] = self._generation.get(worker, 0) + 1
         self._worker_task.pop(worker, None)
         mine = [jid for jid, (_, w, _) in self._inflight.items() if w == worker]
         for jid in mine:

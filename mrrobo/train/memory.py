@@ -1,0 +1,100 @@
+"""Limit temporary tensors in long-context LoRA training."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from functools import wraps
+
+import torch
+from torch import nn
+
+
+def _projection(layer, name, original):
+    """Keep both LoRA matmuls in FP32. Round the sum once when writing the BF16 output."""
+
+    @wraps(original)
+    def forward(x, *args, **kwargs):
+        if (
+            args
+            or kwargs
+            or x.dtype != torch.bfloat16
+            or torch.is_autocast_enabled(x.device.type)
+            or layer.disable_adapters
+            or layer.merged
+            or layer.active_adapters != [name]
+        ):
+            return original(x, *args, **kwargs)
+        projection = layer.base_layer(x)
+        residual = layer.lora_B[name](layer.lora_A[name](x.float()))
+        # nn.Linear returns fresh storage. add_ promotes the operands to float
+        # for arithmetic and writes directly into that storage.
+        return projection.add_(residual)
+
+    return forward
+
+
+@contextmanager
+def inplace_lora(enabled, model):
+    """Scope the optimization to plain, unit-scale projections of this particular model."""
+    if not enabled:
+        yield
+        return
+    from peft.tuners.lora.layer import Linear
+
+    changed = []
+    try:
+        for layer in model.modules():
+            if type(layer) is not Linear or "forward" in vars(layer) or len(layer.active_adapters) != 1:
+                continue
+            name = layer.active_adapters[0]
+            if (
+                name not in layer.lora_A
+                or name in layer.lora_variant
+                or layer.scaling[name] != 1.0
+                or not isinstance(layer.lora_dropout[name], nn.Identity)
+                or type(layer.base_layer) is not nn.Linear
+                or layer.base_layer.weight.dtype != torch.bfloat16
+                or layer.base_layer._forward_hooks
+                or layer.base_layer._backward_hooks
+                or layer.lora_A[name].weight.dtype != torch.float32
+                or layer.lora_B[name].weight.dtype != torch.float32
+            ):
+                continue
+            layer.forward = _projection(layer, name, layer.forward)
+            changed.append(layer)
+        yield
+    finally:
+        for layer in changed:
+            del layer.forward
+
+
+@contextmanager
+def offload_activations(enabled):
+    """Keep large single-episode checkpoints in host memory. No compression or dtype conversions."""
+    if not enabled:
+        yield
+        return
+
+    def pack(tensor):
+        if (
+            tensor.is_cuda
+            and tensor.requires_grad
+            and tensor.ndim == 3
+            and tensor.shape[0] == 1
+            and tensor.shape[-1] >= 1024
+            and tensor.nbytes >= 16 * 1024**2
+            and tensor.is_contiguous()
+        ):
+            host = torch.empty_like(tensor, device="cpu", pin_memory=True)
+            host.copy_(tensor, non_blocking=True)
+            return tensor.device, host
+        return tensor.detach()
+
+    def unpack(saved):
+        if isinstance(saved, tuple):
+            device, host = saved
+            return host.to(device, non_blocking=True)
+        return saved
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, unpack):
+        yield

@@ -1,0 +1,66 @@
+import numpy as np
+import pytest
+
+from benchmarks.compare_replays import compare
+
+
+def trace(width=1):
+    state = {
+        "seed": 2,
+        "trial_seed": 44,
+        "actions": np.zeros((4, 5)),
+        "joint_pos": np.zeros((5, width, 13)),
+        "joint_vel": np.zeros((5, width, 13)),
+        "end": np.zeros((5, width), dtype=np.int8),
+        "pos_mug": np.zeros((5, width, 3)),
+        "force_mug": np.zeros((5, width, 1, 3)),
+        "progress_reach": np.zeros((4, width)),
+        "quat_mug": np.tile([0.0, 0.0, 0.0, 1.0], (5, width, 1)),
+        "frame_steps": np.array([0, 1]),
+        "rgb_cam": np.tile(np.arange(12, dtype=np.uint8).reshape(2, 2, 3), (2, width, 1, 1, 1)),
+    }
+    state["end"][-1, :] = 1
+    return state
+
+
+def test_compare_lanes_end_before_autoreset():
+    ref, test = trace(), trace(3)
+    test["pos_mug"][-1] = 123
+    test["end"][3, 1] = -1
+    test["pos_mug"][3, 1] = 456
+    test["force_mug"][2, 1, 0, 0] = 3
+    test["progress_reach"][1, 1] = 0.5
+    test["quat_mug"][:, 2] *= -1
+    rows = compare(ref, test)
+    assert all(r["max_pos_m"] == 0 and r["max_angle_rad"] == 0 for r in rows)
+    assert [r["contact_disagreements"] for r in rows] == [0, 1, 0]
+    assert rows[1]["progress_error"] == 0.5
+    assert rows[1]["max_force_n"] == 3
+    assert rows[1]["step_delta"] == -1 and rows[1]["end"] == -1
+
+
+def test_reject_incomparable_replays():
+    ref, test = trace(), trace(2)
+    test["joint_pos"][2, 1, 4] = float("nan")
+    with pytest.raises(ValueError, match="Invalid trace"):
+        compare(ref, test)
+    test["actions"][0, 1] = 1
+    with pytest.raises(ValueError, match="Action"):
+        compare(ref, test)
+
+
+def test_compare_includes_final_grader_and_requires_complete_traces():
+    ref, test = trace(), trace()
+    test["progress_reach"][-1] = 0.625
+    assert compare(ref, test)[0]["progress_error"] == 0.625
+    test["pos_mug"] = test["pos_mug"][:-1]
+    with pytest.raises(ValueError, match="Incomplete"):
+        compare(ref, test)
+    ref, test = trace(), trace()
+    ref["status"], test["status"] = "scored", "policy_error"
+    with pytest.raises(ValueError, match="status"):
+        compare(ref, test)
+    test = trace()
+    del test["force_mug"]
+    with pytest.raises(ValueError, match="sensor fields"):
+        compare(ref, test)

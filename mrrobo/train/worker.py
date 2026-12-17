@@ -43,7 +43,12 @@ def make_agent(proxy: str, episode_key: str, agent: dict[str, Any], spec: SceneS
 
         assert spec is not None, "a teacher agent needs the task's scene spec"
         cls, kwargs = teacher_policy_class(), {"spec": spec, "teacher_options": agent.get("teacher_options")}
-    return cls(
+    compact = agent.get("compact_history") and not agent.get("teacher")
+    if compact:
+        if agent.get("image_horizon") is not None:
+            raise ValueError("Image prefix reuse requires full history")
+        kwargs["wire_capture"] = False
+    policy = cls(
         **kwargs,
         model="mrrobo",
         base_url=f"{proxy.rstrip('/')}/v1",
@@ -57,6 +62,11 @@ def make_agent(proxy: str, episode_key: str, agent: dict[str, Any], spec: SceneS
         timeout_s=float(agent.get("timeout_s", 600.0)),
         max_retries=5,
     )
+    if compact:
+        from mrrobo.proxy.history import PrefixClient
+
+        policy._client = PrefixClient(policy._client)
+    return policy
 
 
 def episode_view(mode: str | None, task: str, seed: int) -> dict[str, Any] | None:
@@ -119,6 +129,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--proxy", required=True)
     parser.add_argument("--worker-id", required=True)
     parser.add_argument("--log-root", default=str(Path(tempfile.gettempdir()) / "mrrobo-logs"))
+    parser.add_argument("--rollout-lanes", type=int, default=1)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format=f"[{args.worker_id}] %(asctime)s %(message)s")
 
@@ -127,6 +138,11 @@ def main(argv: list[str] | None = None) -> None:
     embodiment: ArenaEmbodiment | None = None
     client = httpx.Client(base_url=args.proxy, timeout=60.0)
     log_root = Path(args.log_root)
+    if args.rollout_lanes > 1:
+        from mrrobo.train.group_worker import serve
+
+        serve(client, args, log_root)
+        return
     while True:
         try:
             resp = client.post("/jobs/next", json={"worker": args.worker_id})

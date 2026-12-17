@@ -1,0 +1,112 @@
+# Parallel DROID GRPO
+
+Use the usual learner and Arena environments. Run from this checkout with
+`$LEARNER` and `$WORKER` set to their Python interpreters. Set `ARENA_ROOT`,
+configure `workers.worker_python` and make the matching `isaac_sim_accelerator`
+package visible to workers. For a native solver set `ISAAC_ACCELERATOR_DIR`
+to the build for the worker GPU. Use a shared layout cache per Arena, asset
+and task revision. The example assumes GPU 0 for the policy and GPU 1 for Kit.
+
+## Collect rollouts
+
+Each process owns one Kit instance. An eight-lane worker takes a full group
+with the same task and seed. Each lane gets independent policy replies.
+It waits at the current step while its peers request images or plan actions.
+Ended lanes stay unused until the next group. Teachers and the Harbor evaluation
+path remain scalar.
+
+Set `ADAPTER` to the published step-20 PEFT directory. Give each run a fresh
+output directory.
+
+```sh
+export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
+export MRROBO_LAYOUT_CACHE="$PWD/runs/layouts"
+export PYTORCH_ALLOC_CONF=expandable_segments:True
+"$LEARNER" benchmarks/grpo_rollouts.py --out runs/baseline --adapter "$ADAPTER" \
+    --workers 3 --lanes 1
+"$LEARNER" benchmarks/grpo_rollouts.py --out runs/grouped --adapter "$ADAPTER" \
+    --workers 3 --lanes 8 --backend batched --memory 0.92 \
+    --lookup-backend ngram_gpu --lookup 5 --host-kv 32
+```
+
+The benchmark defaults to banana in bowl, bowl in bin and clutter pumpkin
+with seed 100. It times startup separately. Report construction and layout
+cache conditions. Compare scored attempts, useful controls, calls and sampled
+tokens per second. For fixed work, replay the same actions as described below.
+
+## Continue GRPO
+
+`continue_grpo.py` creates an equal-weight plan for the DROID training
+split. It starts from step 20 with fresh AdamW state in a new run directory.
+To preserve an existing curriculum, keep its schedule and optimizer and edit
+the rollout settings in its own config. The helper selects four eight-lane
+workers. Once rollouts drain it uses both GPUs to accumulate gradients. The
+primary clips once after summing both gradients with one global loss denominator.
+Allow host memory for KV offload, activations and the model during phase changes.
+
+```sh
+run="$PWD/runs/continuation"
+cfg=$("$LEARNER" benchmarks/continue_grpo.py "$run" --init-adapter "$ADAPTER" \
+    --until 21 --backend batched --longest-first --host-kv 32 | tail -1)
+"$WORKER" benchmarks/prepare_layouts.py "$cfg" --construction-width 8 --include-spares
+"$LEARNER" -m mrrobo.cli droid grpo "$cfg"
+"$LEARNER" benchmarks/audit_grpo.py "$cfg"
+```
+
+The previous round's completions can supply speculative tool-call drafts.
+vLLM verifies them with the active adapter. Only the verifier's sampled tokens
+and log probabilities are saved. `step020/` identifies the policy that collected
+the batch for update 21. Use `--ngram-gpu` for local prompt lookup or `--lookup 0`
+to disable drafting.
+
+```sh
+"$LEARNER" benchmarks/build_draft_table.py "$run" --prefix step020/ --out "$run/draft.jsonl"
+cfg=$("$LEARNER" benchmarks/continue_grpo.py "$run" --until 22 \
+    --table "$run/draft.jsonl" --lookup 10 | tail -1)
+"$LEARNER" -m mrrobo.cli droid grpo "$cfg"
+"$LEARNER" benchmarks/audit_grpo.py "$cfg"
+```
+
+Resuming keeps the schedule, spare cursor, latest updated adapter and optimizer
+state. `--until` is the inclusive checkpoint number. Reuse the generated YAML
+to launch an already prepared step.
+
+## Compare motion and grading
+
+Arena makes a temporary placement draw before applying the seeded reset.
+Reusing that original draw controls first-contact history. It is keyed by
+task and width, separately from seeded layout blocks. Use a fresh cache for
+the capture. Pair runs on the same device with the same clone count. Changing
+world-space clone origins can change contact history even under stock PhysX.
+
+```bash
+export MRROBO_LAYOUT_CACHE="$PWD/runs/replay-layouts"
+"$WORKER" benchmarks/droid_replay.py record --out runs/commands --seeds 125
+args=(--input runs/commands --width 8 --seeds 125 --tail 25 --substeps)
+"$WORKER" benchmarks/droid_replay.py stock "${args[@]}" --capture-construction --out runs/stock
+"$WORKER" benchmarks/droid_replay.py stock "${args[@]}" --replay-construction --out runs/repeat
+ISAAC_PHYSX_BACKEND=batched EHSBENCH_PREFILL_LAYOUTS=0 \
+    "$WORKER" -m isaac_sim_accelerator "$WORKER" -m isaac_sim_accelerator.lab \
+    benchmarks/droid_replay.py rollout "${args[@]}" --check-control --out runs/fast
+"$LEARNER" benchmarks/compare_replays.py runs/stock runs/repeat --out runs/repeat.jsonl --exact
+"$LEARNER" benchmarks/compare_replays.py runs/stock runs/fast --out runs/fast.jsonl --exact
+```
+
+Use the same `--tasks` list for record and replay. `--check-control` compares IK
+joint targets at each substep and reapplies the original command. Omit it to
+time the optimized controller independently. `--substeps` adds synchronous
+reads at 120 Hz. Each lane stops comparison at the first terminal action before
+auto-reset replaces its pose. Grader flags and progress include that action.
+
+Exact comparison exits nonzero on any force difference by default. For a
+repeatability study set `--force-atol` in newtons and `--force-rtol` as a
+fraction of the stock vector magnitude on both comparisons. These affect only
+the force test. Any change across the 0.01 N contact threshold still fails the
+check. `force_120hz` counts unique substep samples. Camera checks detect missing,
+blank or frozen streams and report pixel differences separately from motion.
+
+`policy_replay.py` accepts scalar benchmark runs as `--input`. Specify the same
+`--groups bench0-g0 bench0-g1 bench0-g2`, `--limit-to-recording`, `--width 8` and
+`--substeps` in stock and rollout modes. It replays policy responses through
+the real tools and grader. All eight per-attempt files repeat the group's wall
+time, so count that time once per group.

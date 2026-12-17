@@ -121,6 +121,10 @@ A seed fixes the object layout. Layouts are solved 25 seeds at a time and saved,
 
 ### Training
 
+For parallel Isaac rollouts, physics comparisons and a local continuation from
+the published step-20 DROID adapter, see the [throughput guide](benchmarks/README.md).
+Existing configurations keep scalar rollouts and a single learner unless you opt in.
+
 `mrrobo droid demos | sft | rates | plan | grpo <config>` runs the pipeline in
 `mrrobo.train.droid_pipeline`: the scripted oracle demonstrates through the agent's own tool calls
 (`mrrobo.train.teacher`), SFT warm-starts the model, and GRPO continues from there.

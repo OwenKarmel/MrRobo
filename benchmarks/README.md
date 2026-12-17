@@ -267,3 +267,30 @@ directory as `--input`. Specify the same
 `--substeps` in stock and rollout modes. It replays policy responses through
 the real tools and grader. All eight per-attempt files repeat the group's wall
 time, so count that time once per group.
+
+### Reproduce the live worker order
+
+For a recorded vector rollout on one simulation GPU, keep the worker logs,
+construction cache and episode directories. Run from the same checkout with
+the same `MRROBO_LAYOUT_CACHE` and assets. The launcher assigns the recorded
+group sequence to each worker and uses the recorded MPS setting. It runs
+stock Isaac without the accelerator wrapper and compares the batched solver
+using the same responses. Use a new output directory each time.
+
+```sh
+for mode in stock rollout; do
+    "$LEARNER" benchmarks/replay_workers.py "$mode" --input runs/recorded \
+        --out "runs/replayed-$mode" --gpu 1 --worker-python "$WORKER"
+    "$LEARNER" benchmarks/hash_replays.py "runs/replayed-$mode" > "runs/hash-$mode.json"
+done
+diff -u runs/hash-stock.json runs/hash-rollout.json
+"$LEARNER" benchmarks/compare_replays.py runs/replayed-stock runs/replayed-rollout \
+    --out runs/worker-errors.jsonl --exact
+```
+
+The launcher checks each replay against the live tool-call count and full
+outcome. It reports any changes in `timing.json`. An MPS run also checks
+that every worker connected to the private controller. The wall time includes
+Kit startup and saving all physics traces. It excludes policy inference.
+Compare the two motion hashes and the per-sensor errors even if all final
+rewards agree.

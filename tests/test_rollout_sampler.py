@@ -18,7 +18,14 @@ def test_bad_image_profile(px):
         SamplingConfig(image_profile_px=px)
 
 
-def test_image_profile_preserves_camera_and_history(monkeypatch):
+@pytest.mark.parametrize("px, flag", [(None, True), (512, True), (256, "true")])
+def test_graph_budgets_only_for_fixed_droid_camera(px, flag):
+    with pytest.raises(ValueError, match="image_encoder_graphs"):
+        SamplingConfig(image_profile_px=px, image_encoder_graphs=flag)
+
+
+@pytest.mark.parametrize("graphs", [False, True])
+def test_image_profile_preserves_camera_and_history(monkeypatch, graphs):
     from PIL import Image
 
     originals = [Image.new("RGB", (256, 256), (i, 0, 0)) for i in range(3)]
@@ -38,12 +45,18 @@ def test_image_profile_preserves_camera_and_history(monkeypatch):
     monkeypatch.setitem(sys.modules, "vllm.v1.engine.async_llm", SimpleNamespace(AsyncLLM=fake))
     renderer = SimpleNamespace(image_pad_id=4, im_end_id=5)
     cfg = RunConfig("test", workers=WorkersConfig(rollout_lanes=8), sampling=SamplingConfig(
-        max_images=104, image_profile_px=256,
+        max_images=104, image_profile_px=256, image_encoder_graphs=graphs,
     ))
     sampler = make_sampler(cfg, renderer)
     assert sampler.engine.options["limit_mm_per_prompt"] == {
         "image": {"count": 104, "width": 256, "height": 256}, "video": 0,
     }
+    if graphs:
+        opts = sampler.engine.options["compilation_config"]
+        assert opts["cudagraph_mm_encoder"] and opts["encoder_cudagraph_max_vision_items_per_batch"] == 32
+        assert max(opts["encoder_cudagraph_token_budgets"]) == 32 * 64
+    else:
+        assert "compilation_config" not in sampler.engine.options
     asyncio.run(sampler.sample([7], originals, max_tokens=8, temperature=1.0))
     assert len(seen) == 1 and seen[0] is originals
     with pytest.raises(ValueError, match="image_profile_px"):

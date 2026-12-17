@@ -89,6 +89,7 @@ class LocalVLLMSampler:
         kv_offload_gib: int = 0,
         kv_prefix_tokens: int | None = None,
         image_profile_px: int | None = None,
+        image_encoder_graphs: bool = False,
     ):
         from vllm import AsyncEngineArgs
         from vllm.v1.engine.async_llm import AsyncLLM
@@ -145,6 +146,15 @@ class LocalVLLMSampler:
                 "prompt_lookup_max": 8,
             }
         image_limit: int | dict[str, int] = max_images
+        if image_encoder_graphs:
+            # Qwen3.5 produces 64 vision tokens per 256 px frame. vLLM
+            # groups the uncached frames for the current iteration. This
+            # limit applies to a forward pass, not to the episode history.
+            options["compilation_config"] = {
+                "cudagraph_mm_encoder": True,
+                "encoder_cudagraph_token_budgets": [64, 128, 192, 256, 384, 512, 768, 1024, 2048],
+                "encoder_cudagraph_max_vision_items_per_batch": 32,
+            }
         self.image_profile_px = image_profile_px
         if image_profile_px is not None:
             # Dummy inputs for memory profiling only. Do not resize policy
@@ -322,6 +332,7 @@ def make_sampler(cfg: Any, renderer: Any) -> Sampler:
         kv_offload_gib=cfg.sampling.kv_offload_gib,
         kv_prefix_tokens=cfg.sampling.kv_prefix_tokens,
         image_profile_px=cfg.sampling.image_profile_px,
+        image_encoder_graphs=cfg.sampling.image_encoder_graphs,
         reuse_images=cfg.workers.rollout_lanes > 1,
         max_images=cfg.sampling.max_images,
     )

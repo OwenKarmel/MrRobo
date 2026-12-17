@@ -96,6 +96,13 @@ For varied sizes omit the flag, or use `--image-profile-px 0` on a
 continuation to restore dynamic profiling. Check actual memory use during
 the largest prompt batch as well as startup.
 
+For the Qwen3.5-4B DROID recipe, `--image-encoder-graphs` in combination
+with `--image-profile-px 256` captures nine CUDA graphs for batches of
+vision tokens. Each 256-pixel frame uses 64 tokens. This affects how vLLM
+encodes uncached frames and adds startup and GPU memory cost. Compare full
+rollouts as well as the warm replay before choosing it. To resume with
+dynamic frames, pass `--no-image-encoder-graphs --image-profile-px 0`.
+
 Run `benchmarks/sampler_replay.py --cycle` with the same model, cache and
 draft settings to check the transition to training. A pending copy can keep
 a block in use when a request finishes. The sampler retries the joint

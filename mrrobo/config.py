@@ -54,6 +54,8 @@ class SamplingConfig:
     """Match partial prefix blocks with vLLM's simple CPU connector at this token interval."""
     image_profile_px: int | None = None
     """Fixed square camera size for the vLLM startup profile. Actual images must match."""
+    image_encoder_graphs: bool = False
+    """Capture vision encoder CUDA graphs for the fixed-size 256-pixel DROID sampler."""
     max_images: int = 40
     """vLLM's per-prompt image limit; with the full image history (``agent.image_horizon: null``) it
     must cover every observation's images over the task's whole tool-call budget."""
@@ -63,6 +65,8 @@ class SamplingConfig:
             type(self.image_profile_px) is not int or self.image_profile_px < 1
         ):
             raise ValueError("sampling.image_profile_px must be a positive integer")
+        if type(self.image_encoder_graphs) is not bool or (self.image_encoder_graphs and self.image_profile_px != 256):
+            raise ValueError("sampling.image_encoder_graphs must be boolean and requires image_profile_px=256")
         if type(self.kv_offload_gib) is not int or self.kv_offload_gib < 0:
             raise ValueError("sampling.kv_offload_gib must be a nonnegative integer")
         if self.kv_prefix_tokens is not None and (

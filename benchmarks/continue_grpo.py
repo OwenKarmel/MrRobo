@@ -136,8 +136,10 @@ def configure(args):
         sampling = replace(sampling, kv_offload_gib=gib, kv_prefix_tokens=unit if gib else None)
     if args.port is not None:
         cfg = replace(cfg, proxy_port=args.port)
-    if args.image_profile_px is not None:
-        sampling = replace(sampling, image_profile_px=args.image_profile_px or None)
+    if args.image_profile_px is not None or args.image_encoder_graphs is not None:
+        px = sampling.image_profile_px if args.image_profile_px is None else args.image_profile_px or None
+        graphs = sampling.image_encoder_graphs if args.image_encoder_graphs is None else args.image_encoder_graphs
+        sampling = replace(sampling, image_profile_px=px, image_encoder_graphs=graphs)
     if fresh:
         initialize_plan(cfg)
     train = replace(cfg.train, steps=args.until)
@@ -185,6 +187,7 @@ def main():
     parser.add_argument("--host-kv", type=int, help="GiB of host memory for evicted prefix blocks")
     parser.add_argument("--kv-prefix-tokens", type=int, help="match partial prefixes on CPU, or 0 for full blocks")
     parser.add_argument("--image-profile-px", type=int, help="profile fixed square images, or 0 for dynamic images")
+    parser.add_argument("--image-encoder-graphs", action=argparse.BooleanOptionalAction)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--table", type=Path, help="drafts from earlier training completions")
     group.add_argument("--table-local", type=Path, help="combine table drafts with matches in each request")

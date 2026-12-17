@@ -62,6 +62,7 @@ async def benchmark(args):
             kv_offload_gib=args.host_kv,
             kv_prefix_tokens=args.kv_prefix_tokens,
             image_profile_px=args.image_profile_px,
+            image_encoder_graphs=args.image_encoder_graphs,
         ),
     )
     args.out.mkdir(parents=True, exist_ok=False)
@@ -182,4 +183,5 @@ if __name__ == "__main__":
     parser.add_argument("--kv-prefix-tokens", type=int, help="match partial prefixes with the simple CPU connector")
     parser.add_argument("--cycle", action="store_true", help="test cache reset and adapter switch after each section")
     parser.add_argument("--image-profile-px", type=int, help="profile fixed square images of this size")
+    parser.add_argument("--image-encoder-graphs", action="store_true")
     asyncio.run(benchmark(parser.parse_args()))

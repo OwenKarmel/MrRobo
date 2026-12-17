@@ -23,7 +23,7 @@ def frozen_qwen_layers(enabled, model):
         raise ValueError("train.fused_qwen_layers requires Qwen3.5")
     from transformers.models.qwen3_5 import modeling_qwen3_5 as qwen
 
-    from mrrobo.train.qwen_layers import conv_forward, norm_forward
+    from mrrobo.train.qwen_layers import conv_forward, mlp_forward, norm_forward
 
     original = qwen.causal_conv1d_fn
     changed = []
@@ -31,6 +31,10 @@ def frozen_qwen_layers(enabled, model):
         qwen.causal_conv1d_fn = conv_forward(original)
         for layer in model.modules():
             if "forward" in vars(layer):
+                continue
+            if type(layer) is qwen.Qwen3_5MLP and layer.intermediate_size == 9216:
+                layer.forward = mlp_forward(layer)
+                changed.append(layer)
                 continue
             gated = type(layer) is qwen.Qwen3_5RMSNormGated
             if not gated and type(layer) is not qwen.Qwen3_5RMSNorm:

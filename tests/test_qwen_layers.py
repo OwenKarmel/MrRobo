@@ -61,6 +61,43 @@ def test_frozen_norms_and_gate(gated, length):
 
 
 @ada
+@pytest.mark.parametrize("length", [1, 259, 4097, 21889])
+def test_mlp_keeps_bfloat_rounding_and_both_gradients(length):
+    from torch.nn import functional as F
+
+    from mrrobo.train.qwen_layers import _SwiGLU
+
+    rng = torch.Generator(device="cuda").manual_seed(59 + length)
+    shape = (1, length, 9216)
+    gate, up, grad = [torch.randn(shape, device="cuda", dtype=torch.bfloat16, generator=rng) for _ in range(3)]
+    gate[:, ::3].mul_(12.)
+    up[:, ::5].mul_(0.002)
+    inputs = (gate.requires_grad_(), up.requires_grad_())
+    compare(lambda g, u: F.silu(g) * u, _SwiGLU.apply, inputs, grad, "_SwiGLU")
+
+
+@ada
+def test_mlp_preserves_activation_hooks_and_trainable_projections():
+    from transformers.models.qwen3_5 import modeling_qwen3_5 as q
+
+    from mrrobo.train.qwen_layers import mlp_forward
+
+    cfg = SimpleNamespace(hidden_size=256, hidden_act="silu")
+    module = q.Qwen3_5MLP(cfg, 9216).to("cuda", torch.bfloat16)
+    x = torch.randn((1, 34, 256), device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    grad = torch.randn_like(x)
+    fused = mlp_forward(module)
+    a, b = module(x), fused(x)
+    inputs = (x, *module.parameters())
+    torch.testing.assert_close(a, b, rtol=0, atol=0)
+    da, db = (torch.autograd.grad(y, inputs, grad) for y in (a, b))
+    for actual, expected in zip(da, db, strict=True):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    with module.act_fn.register_forward_hook(lambda *args: torch.zeros_like(args[-1])):
+        assert fused(x).count_nonzero() == 0
+
+
+@ada
 @pytest.mark.parametrize("n", [256, 263, 4097, 21889])
 def test_causal_conv_and_silu(n):
     from transformers.models.qwen3_5.modeling_qwen3_5 import causal_conv1d_fn

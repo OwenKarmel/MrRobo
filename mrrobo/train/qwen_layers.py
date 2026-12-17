@@ -32,6 +32,75 @@ def _silu_grad(x, grad):
 
 
 @triton.jit
+def _swiglu(gate, up, out, grad, dgate, dup, n, backward: tl.constexpr, block: tl.constexpr):
+    i = tl.program_id(0) * block + tl.arange(0, block)
+    valid = i < n
+    x = tl.load(gate + i, valid, 0.).to(tl.float32)
+    u = tl.load(up + i, valid, 0.).to(tl.float32)
+    # Preserve the BF16 boundaries between SiLU and multiplication in
+    # both directions. The inputs to the SiLU derivative are rounded.
+    act = _silu(x).to(tl.bfloat16).to(tl.float32)
+    if backward:
+        dy = tl.load(grad + i, valid, 0.).to(tl.float32)
+        tl.store(dup + i, act * dy, valid)
+        da = (dy * u).to(tl.bfloat16).to(tl.float32)
+        tl.store(dgate + i, _silu_grad(x, da), valid)
+    else:
+        tl.store(out + i, act * u, valid)
+
+
+class _SwiGLU(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, gate, up):
+        ctx.save_for_backward(gate, up)
+        y = torch.empty_like(gate)
+        ctx.grid = (triton.cdiv(gate.numel(), 1024),)
+        _swiglu[ctx.grid](
+            gate, up, y, None, None, None, gate.numel(), False, 1024, num_warps=4, enable_fp_fusion=False
+        )
+        return y
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, grad):
+        gate, up = ctx.saved_tensors
+        dg, du = torch.empty_like(gate), torch.empty_like(up)
+        _swiglu[ctx.grid](
+            gate, up, None, grad.contiguous(), dg, du, gate.numel(), True, 1024,
+            num_warps=4, enable_fp_fusion=False,
+        )
+        return dg, du
+
+
+def mlp_forward(module):
+    from transformers.activations import SiLUActivation
+
+    original = module.forward
+
+    @wraps(original)
+    def forward(x):
+        act = module.act_fn
+        if (
+            type(act) is not SiLUActivation or "forward" in vars(act)
+            or act._forward_hooks or act._forward_pre_hooks or act._backward_hooks or act._backward_pre_hooks
+            or not x.is_cuda or x.dtype != torch.bfloat16 or torch.is_autocast_enabled("cuda")
+            or torch.cuda.get_device_capability(x.device) != (8, 9)
+        ):
+            return original(x)
+        gate = module.gate_proj(x)
+        up = module.up_proj(x)
+        if (
+            gate.shape == up.shape and gate.device == up.device == x.device
+            and gate.dtype == up.dtype == x.dtype and gate.is_contiguous() and up.is_contiguous()
+            and 0 < gate.numel() < 2**31
+        ):
+            return module.down_proj(_SwiGLU.apply(gate, up))
+        return module.down_proj(act(gate) * up)
+
+    return forward
+
+
+@triton.jit
 def _gate(X, W, A, Y, DY, DX, DA, rows, eps: tl.constexpr, backward: tl.constexpr):
     i = tl.program_id(0) * 4 + tl.arange(0, 4)
     c = tl.arange(0, 128)

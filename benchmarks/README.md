@@ -82,7 +82,8 @@ and gradients with `python -m pytest tests/test_lora_output.py` on the target
 GPU before enabling it. Use `--no-fused-lora-output` to switch back.
 
 On Ada (SM 8.9), `--fused-qwen-layers` combines frozen BF16 RMSNorm,
-gated RMSNorm and the four-tap depthwise convolution with its SiLU.
+gated RMSNorm, the four-tap depthwise convolution with its SiLU and
+the SiLU product between the trainable MLP projections.
 These kernels target single Qwen3.5-4B training episodes. They preserve
 intermediate BF16 rounding and compute first-order input gradients. Other
 architectures, trainable weights and unsupported layouts use the original

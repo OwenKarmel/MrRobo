@@ -120,10 +120,13 @@ def score(args):
         json.dumps(dict(episodes=len(differences), **total), allow_nan=False),
         flush=True,
     )
+    if args.max_logprob_gap is not None and not total["max_abs_log_ratio"] <= args.max_logprob_gap:
+        raise SystemExit("Maximum sampled-token log probability gap exceeded")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
     parser.add_argument("--samples", type=Path)
+    parser.add_argument("--max-logprob-gap", type=float, help="fail if any absolute log ratio exceeds this value")
     score(parser.parse_args())

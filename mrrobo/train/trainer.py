@@ -79,6 +79,7 @@ class LocalTrainer:
         init_adapter: str | None = None,
         torch_delta_scan: bool = False,
         fused_delta_inputs: bool = False,
+        max_logprob_gap: float | None = None,
         inplace_lora: bool = False,
         offload_activations: bool = False,
     ):
@@ -90,6 +91,7 @@ class LocalTrainer:
         self.device = device
         self.torch_delta_scan = torch_delta_scan
         self.fused_delta_inputs = fused_delta_inputs
+        self.max_logprob_gap = max_logprob_gap
         self.inplace_lora = inplace_lora
         self.offload_activations = offload_activations
         self.processor = AutoProcessor.from_pretrained(base_model, revision=revision)
@@ -169,7 +171,7 @@ class LocalTrainer:
         self, episodes: list[TrainEpisode], step_tokens: int, ratio_clip: float | None,
         loss_kind: str, cispo_max_ratio: float,
     ) -> dict[str, float]:
-        """Return unnormalized statistics. Keep gradients unclipped until every shard has finished."""
+        """Return sums and an optional maximum. Keep gradients unclipped until all shards finish."""
         from mrrobo.train.delta_scan import use_torch_scan
         from mrrobo.train.memory import inplace_lora, offload_activations
 
@@ -190,6 +192,17 @@ class LocalTrainer:
         for i, item in enumerate(episodes, start=1):
             ep = load_episode(item.path)
             logp, sampler, mask = self._token_logprobs(ep)
+            if self.max_logprob_gap is not None:
+                # A bad cached state can yield finite but grossly wrong
+                # probabilities. Never clip the discrepancy away or discard a
+                # single episode from a previously normalized GRPO group.
+                gap = float((logp.detach() - sampler).abs().max())
+                if not gap <= self.max_logprob_gap:
+                    raise FloatingPointError(
+                        f"Sampler and learner log probabilities differ by {gap} in {item.path} "
+                        f"(limit {self.max_logprob_gap}). No optimizer step applied."
+                    )
+                totals["max_abs_log_ratio"] = max(totals.get("max_abs_log_ratio", 0.0), gap)
             adv = torch.full_like(logp, item.advantage)
             if loss_kind == "cispo":
                 loss, stats = cispo_loss(logp, sampler, adv, mask, cispo_max_ratio, step_tokens)
@@ -218,6 +231,7 @@ class LocalTrainer:
             "mean_ratio": totals["mean_ratio"] / n_tok,
             "kl_sampler_learner": totals["kl_sampler_learner"] / n_tok,
             "clipped_frac": totals["clipped_frac"] / n_tok,
+            **({"max_abs_log_ratio": totals["max_abs_log_ratio"]} if "max_abs_log_ratio" in totals else {}),
             "grad_norm": float(grad_norm),
             "episodes": count,
         }
@@ -314,6 +328,7 @@ def make_trainer(cfg: Any, learning_rate: float | None = None, init_adapter: str
         gradient_checkpointing=cfg.train.gradient_checkpointing,
         torch_delta_scan=cfg.train.torch_delta_scan,
         fused_delta_inputs=cfg.train.fused_delta_inputs,
+        max_logprob_gap=cfg.train.max_logprob_gap,
         inplace_lora=cfg.train.inplace_lora,
         offload_activations=cfg.train.offload_activations,
         device="cuda",

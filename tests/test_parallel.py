@@ -4,7 +4,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from mrrobo.config import WorkersConfig
+from mrrobo.config import TrainConfig, WorkersConfig
 from mrrobo.train.parallel import gradients, merge_gradients, partition
 from mrrobo.train.trainer import LocalTrainer, TrainEpisode, sampled_tokens
 
@@ -31,6 +31,7 @@ def cpu_trainer():
     trainer.optimizer = torch.optim.SGD(trainer.model.parameters(), lr=0.5)
     trainer.torch_delta_scan = False
     trainer.fused_delta_inputs = False
+    trainer.max_logprob_gap = None
     trainer.inplace_lora = False
     trainer.offload_activations = False
 
@@ -42,6 +43,37 @@ def cpu_trainer():
 
     trainer._token_logprobs = predict
     return trainer
+
+
+@pytest.mark.parametrize("limit", [0, -1, float("nan"), float("inf"), True])
+def test_invalid_logprob_limit(limit):
+    with pytest.raises(ValueError, match="max_logprob_gap"):
+        TrainConfig(max_logprob_gap=limit)
+
+
+@pytest.mark.parametrize("wrong", [-30.0, float("nan"), float("inf")])
+def test_bad_sampler_token_on_later_episode_aborts_whole_step(tmp_path, monkeypatch, wrong):
+    monkeypatch.setattr("mrrobo.train.trainer.load_episode", lambda p: json.loads((p / "episode.json").read_text()))
+    trainer = cpu_trainer()
+    trainer.max_logprob_gap = 8.0
+    start = [p.detach().clone() for p in trainer.model.parameters()]
+    predict = trainer._token_logprobs
+
+    def corrupt(ep):
+        logp, sampler, mask = predict(ep)
+        if ep["num_sampled"] == 5:
+            sampler[-1] = wrong
+        return logp, sampler, mask
+
+    trainer._token_logprobs = corrupt
+    items = batch(tmp_path)
+    with pytest.raises(FloatingPointError, match="No optimizer step applied"):
+        trainer.train_step(items, None, "cispo", 2.0)
+    for p, initial in zip(trainer.model.parameters(), start, strict=True):
+        assert torch.equal(p, initial)
+    trainer._token_logprobs = predict
+    stats = trainer.train_step(items, None, "cispo", 2.0)
+    assert 0 < stats["max_abs_log_ratio"] < 8
 
 
 @pytest.mark.parametrize("loss", ["cispo", "importance_sampling"])

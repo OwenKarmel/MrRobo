@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -111,6 +112,8 @@ class TrainConfig:
     """Qwen3.5 training only. Use FP32 chunk math with linear-memory autograd for the scan."""
     fused_delta_inputs: bool = False
     """Prepare the normalized inputs of torch_delta_scan with Triton on Qwen3.5-4B CUDA BF16 episodes."""
+    max_logprob_gap: float | None = None
+    """Optional on-policy check before GRPO updates. Bound the absolute log ratio for every sampled token."""
     inplace_lora: bool = False
     """Add a unit-scale FP32 LoRA branch directly to a fresh BF16 projection during GRPO."""
     offload_activations: bool = False
@@ -150,6 +153,12 @@ class TrainConfig:
     def __post_init__(self):
         if self.fused_delta_inputs and not self.torch_delta_scan:
             raise ValueError("train.fused_delta_inputs requires train.torch_delta_scan")
+        if self.max_logprob_gap is not None and (
+            type(self.max_logprob_gap) not in (int, float)
+            or not math.isfinite(self.max_logprob_gap)
+            or self.max_logprob_gap <= 0
+        ):
+            raise ValueError("train.max_logprob_gap must be a finite positive number")
 
 
 @dataclass(frozen=True)

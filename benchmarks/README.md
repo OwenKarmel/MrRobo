@@ -27,6 +27,7 @@ export PYTORCH_ALLOC_CONF=expandable_segments:True
 "$LEARNER" benchmarks/grpo_rollouts.py --out runs/grouped --adapter "$ADAPTER" \
     --workers 3 --lanes 8 --backend batched --memory 0.92 \
     --lookup-backend ngram_gpu --lookup 5 --host-kv 32
+"$LEARNER" benchmarks/score_policy.py runs/grouped --max-logprob-gap 8
 ```
 
 The benchmark defaults to banana in bowl, bowl in bin and clutter pumpkin
@@ -55,7 +56,7 @@ keeps the PyTorch input operations for comparison.
 ```sh
 run="$PWD/runs/continuation"
 cfg=$("$LEARNER" benchmarks/continue_grpo.py "$run" --init-adapter "$ADAPTER" \
-    --until 21 --backend batched --longest-first --host-kv 32 | tail -1)
+    --until 21 --backend batched --longest-first --host-kv 32 --max-logprob-gap 8 | tail -1)
 "$WORKER" benchmarks/prepare_layouts.py "$cfg" --construction-width 8 --include-spares
 "$LEARNER" -m mrrobo.cli droid grpo "$cfg"
 "$LEARNER" benchmarks/audit_grpo.py "$cfg"
@@ -78,6 +79,13 @@ cfg=$("$LEARNER" benchmarks/continue_grpo.py "$run" --until 22 \
 Resuming keeps the schedule, spare cursor, latest updated adapter and optimizer
 state. `--until` is the inclusive checkpoint number. Reuse the generated YAML
 to launch an already prepared step.
+
+On-policy checks compare the saved log probabilities with a fresh full-context
+learner pass. A mean ratio near one can hide a few corrupt predictions. The
+example uses an absolute per-token log ratio limit of 8 as a gross error check.
+Choose a bound after measuring normal variation on the intended backend. If a
+token violates it, either learner aborts the whole step before the optimizer
+runs. The check leaves rewards, advantages and the CISPO clip unchanged.
 
 ## Compare motion and grading
 

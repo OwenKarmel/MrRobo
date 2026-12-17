@@ -128,7 +128,8 @@ def parallel_accumulate(trainer: LocalTrainer, cfg: RunConfig, episodes: list[Tr
                 proc.wait()
         result = json.loads((root / "result.json").read_text())
         for key in totals:
-            totals[key] += result["totals"][key]
+            other = result["totals"][key]
+            totals[key] = max(totals[key], other) if key == "max_abs_log_ratio" else totals[key] + other
         if totals["tokens"] != tokens:
             raise RuntimeError("Sampled token count changed during gradient accumulation")
         merge_gradients(trainer.model, root / "gradients.safetensors")

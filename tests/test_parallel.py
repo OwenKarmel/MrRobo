@@ -33,6 +33,7 @@ def cpu_trainer():
     trainer.fused_delta_inputs = False
     trainer.max_logprob_gap = None
     trainer.inplace_lora = False
+    trainer.fused_lora_output = False
     trainer.offload_activations = False
 
     def predict(ep):

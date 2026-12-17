@@ -131,6 +131,8 @@ def configure(args):
     train = replace(cfg.train, steps=args.until)
     if args.fused_delta_inputs is not None:
         train = replace(train, fused_delta_inputs=args.fused_delta_inputs)
+    if args.fused_lora_output is not None:
+        train = replace(train, fused_lora_output=args.fused_lora_output)
     if args.max_logprob_gap is not None:
         train = replace(train, max_logprob_gap=args.max_logprob_gap)
     cfg = replace(cfg, workers=workers, sampling=sampling, train=train)
@@ -150,6 +152,7 @@ def main():
     parser.add_argument("--port", type=int, help="local sampler proxy port")
     parser.add_argument("--longest-first", action=argparse.BooleanOptionalAction)
     parser.add_argument("--fused-delta-inputs", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--fused-lora-output", action=argparse.BooleanOptionalAction)
     parser.add_argument("--max-logprob-gap", type=float, help="abort before AdamW if any absolute log ratio exceeds this")
     parser.add_argument("--lookup", type=int, help="draft tokens per pass, zero disables")
     parser.add_argument("--host-kv", type=int, help="GiB of host memory for evicted prefix blocks")

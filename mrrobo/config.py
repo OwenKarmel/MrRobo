@@ -116,6 +116,8 @@ class TrainConfig:
     """Optional on-policy check before GRPO updates. Bound the absolute log ratio for every sampled token."""
     inplace_lora: bool = False
     """Add a unit-scale FP32 LoRA branch directly to a fresh BF16 projection during GRPO."""
+    fused_lora_output: bool = False
+    """Fuse the FP32 rank-32 output projection with the BF16 residual write on NVIDIA GPUs."""
     offload_activations: bool = False
     """Store the long checkpointed hidden states in pinned host memory during GRPO."""
     drop_zero_variance_groups: bool = True
@@ -153,6 +155,8 @@ class TrainConfig:
     def __post_init__(self):
         if self.fused_delta_inputs and not self.torch_delta_scan:
             raise ValueError("train.fused_delta_inputs requires train.torch_delta_scan")
+        if self.fused_lora_output and not self.inplace_lora:
+            raise ValueError("train.fused_lora_output requires train.inplace_lora")
         if self.max_logprob_gap is not None and (
             type(self.max_logprob_gap) not in (int, float)
             or not math.isfinite(self.max_logprob_gap)

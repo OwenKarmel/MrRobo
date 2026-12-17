@@ -9,7 +9,7 @@ import torch
 from torch import nn
 
 
-def _projection(layer, name, original):
+def _projection(layer, name, original, fused_output):
     """Keep both LoRA matmuls in FP32. Round the sum once when writing the BF16 output."""
 
     @wraps(original)
@@ -25,7 +25,12 @@ def _projection(layer, name, original):
         ):
             return original(x, *args, **kwargs)
         projection = layer.base_layer(x)
-        residual = layer.lora_B[name](layer.lora_A[name](x.float()))
+        hidden = layer.lora_A[name](x.float())
+        if fused_output and projection.is_cuda and torch.version.cuda:
+            from mrrobo.train.lora_output import add_adapter
+
+            return add_adapter(projection, hidden, layer.lora_B[name])
+        residual = layer.lora_B[name](hidden)
         # nn.Linear returns fresh storage. add_ promotes the operands to float
         # for arithmetic and writes directly into that storage.
         return projection.add_(residual)
@@ -34,9 +39,11 @@ def _projection(layer, name, original):
 
 
 @contextmanager
-def inplace_lora(enabled, model):
+def inplace_lora(enabled, model, *, fused_output=False):
     """Scope the optimization to plain, unit-scale projections of this particular model."""
     if not enabled:
+        if fused_output:
+            raise ValueError("train.fused_lora_output requires train.inplace_lora")
         yield
         return
     from peft.tuners.lora.layer import Linear
@@ -60,7 +67,7 @@ def inplace_lora(enabled, model):
                 or layer.lora_B[name].weight.dtype != torch.float32
             ):
                 continue
-            layer.forward = _projection(layer, name, layer.forward)
+            layer.forward = _projection(layer, name, layer.forward, fused_output)
             changed.append(layer)
         yield
     finally:

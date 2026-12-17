@@ -53,6 +53,13 @@ on the intended GPU before using it. The tests compare the complete scan,
 final state and gradients at zero tolerance. `--no-fused-delta-inputs`
 keeps the PyTorch input operations for comparison.
 
+With unit-scale FP32 rank-32 adapters, `--fused-lora-output` combines the
+second LoRA matrix product with the BF16 projection write. The product
+accumulates in FP32 before adding the base projection. Unsupported dimensions
+or module hooks keep their regular PyTorch projection. Check both outputs
+and gradients with `python -m pytest tests/test_lora_output.py` on the target
+GPU before enabling it. Use `--no-fused-lora-output` to switch back.
+
 ```sh
 run="$PWD/runs/continuation"
 cfg=$("$LEARNER" benchmarks/continue_grpo.py "$run" --init-adapter "$ADAPTER" \

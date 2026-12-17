@@ -50,6 +50,8 @@ class SamplingConfig:
     """Optional vLLM prefill and decode token budget per scheduler iteration."""
     kv_offload_gib: int = 0
     """Host storage for evicted vLLM prefix blocks in GiB. Zero keeps the cache on the GPU."""
+    kv_prefix_tokens: int | None = None
+    """Match partial prefix blocks with vLLM's simple CPU connector at this token interval."""
     max_images: int = 40
     """vLLM's per-prompt image limit; with the full image history (``agent.image_horizon: null``) it
     must cover every observation's images over the task's whole tool-call budget."""
@@ -57,6 +59,10 @@ class SamplingConfig:
     def __post_init__(self):
         if type(self.kv_offload_gib) is not int or self.kv_offload_gib < 0:
             raise ValueError("sampling.kv_offload_gib must be a nonnegative integer")
+        if self.kv_prefix_tokens is not None and (
+            type(self.kv_prefix_tokens) is not int or self.kv_prefix_tokens < 1 or not self.kv_offload_gib
+        ):
+            raise ValueError("sampling.kv_prefix_tokens requires a positive interval and kv_offload_gib > 0")
         if type(self.prompt_lookup_tokens) is not int or self.prompt_lookup_tokens < 0:
             raise ValueError("sampling.prompt_lookup_tokens must be a nonnegative integer")
         if self.prompt_lookup_backend not in ("ngram", "ngram_gpu", "table", "table_local"):

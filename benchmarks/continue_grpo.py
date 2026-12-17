@@ -128,8 +128,10 @@ def configure(args):
         sampling = replace(sampling, prompt_lookup_backend="ngram_gpu", prompt_lookup_table=None)
     if args.lookup is not None:
         sampling = replace(sampling, prompt_lookup_tokens=args.lookup)
-    if args.host_kv is not None:
-        sampling = replace(sampling, kv_offload_gib=args.host_kv)
+    if args.host_kv is not None or args.kv_prefix_tokens is not None:
+        gib = sampling.kv_offload_gib if args.host_kv is None else args.host_kv
+        unit = sampling.kv_prefix_tokens if args.kv_prefix_tokens is None else args.kv_prefix_tokens or None
+        sampling = replace(sampling, kv_offload_gib=gib, kv_prefix_tokens=unit if gib else None)
     if args.port is not None:
         cfg = replace(cfg, proxy_port=args.port)
     if fresh:
@@ -173,6 +175,7 @@ def main():
     parser.add_argument("--max-logprob-gap", type=float, help="abort before AdamW if any absolute log ratio exceeds this")
     parser.add_argument("--lookup", type=int, help="draft tokens per pass, zero disables")
     parser.add_argument("--host-kv", type=int, help="GiB of host memory for evicted prefix blocks")
+    parser.add_argument("--kv-prefix-tokens", type=int, help="match partial prefixes on CPU, or 0 for full blocks")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--table", type=Path, help="drafts from earlier training completions")
     group.add_argument("--table-local", type=Path, help="combine table drafts with matches in each request")

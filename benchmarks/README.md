@@ -58,6 +58,21 @@ workers. Once rollouts drain it uses both GPUs to accumulate gradients. The
 primary clips once after summing both gradients with one global loss denominator.
 Allow host memory for KV offload, activations and the model during phase changes.
 
+With the Qwen3.5-4B hybrid cache on vLLM 0.32, `--host-kv 32` keeps 32 GiB
+for prefix blocks on the host. In a continuation, sampler benchmark or
+rollout benchmark, `--kv-prefix-tokens 64` additionally selects the simple
+CPU connector. It lets the GPU and host caches match 64-token boundaries
+inside 576-token attention blocks. The interval must divide the installed
+runner's cache blocks. Use `--kv-prefix-tokens 0` on continuation to return to
+full blocks. Keep requests isolated by episode and adapter.
+
+Run `benchmarks/sampler_replay.py --cycle` with the same model, cache and
+draft settings to check the transition to training. A pending copy can keep
+a block in use when a request finishes. The sampler retries the joint
+device and host reset for up to two seconds, then stops before training if
+either cache cannot be cleared. Check the first request with the new adapter
+and compare log probabilities independently with `benchmarks/score_policy.py`.
+
 On the 4B CUDA learner, pass `--fused-delta-inputs` to `continue_grpo.py` to
 combine the FP32 normalization, padding and beta products in one Triton
 kernel. This requires a single BF16 sequence of up to 32,768 tokens with 32

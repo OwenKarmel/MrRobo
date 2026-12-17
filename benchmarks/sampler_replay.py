@@ -60,6 +60,7 @@ async def benchmark(args):
             gpu_memory_utilization=args.memory,
             max_num_batched_tokens=args.batched_tokens,
             kv_offload_gib=args.host_kv,
+            kv_prefix_tokens=args.kv_prefix_tokens,
         ),
     )
     args.out.mkdir(parents=True, exist_ok=False)
@@ -177,5 +178,6 @@ if __name__ == "__main__":
     parser.add_argument("--memory", type=float, default=0.86)
     parser.add_argument("--batched-tokens", type=int)
     parser.add_argument("--host-kv", type=int, default=0, help="GiB of host memory for evicted prefix blocks")
+    parser.add_argument("--kv-prefix-tokens", type=int, help="match partial prefixes with the simple CPU connector")
     parser.add_argument("--cycle", action="store_true", help="test cache reset and adapter switch after each section")
     asyncio.run(benchmark(parser.parse_args()))

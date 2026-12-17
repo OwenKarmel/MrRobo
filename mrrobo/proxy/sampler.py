@@ -6,6 +6,7 @@ implement the same :class:`Sampler` protocol, so nothing else changes.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import itertools
 import logging
@@ -86,6 +87,7 @@ class LocalVLLMSampler:
         prompt_lookup_table: str | None = None,
         max_num_batched_tokens: int | None = None,
         kv_offload_gib: int = 0,
+        kv_prefix_tokens: int | None = None,
     ):
         from vllm import AsyncEngineArgs
         from vllm.v1.engine.async_llm import AsyncLLM
@@ -96,7 +98,22 @@ class LocalVLLMSampler:
         if max_num_batched_tokens is not None:
             options["max_num_batched_tokens"] = max_num_batched_tokens
         self.offloading = kv_offload_gib > 0
-        if self.offloading:
+        self.partial_prefixes = kv_prefix_tokens is not None
+        if self.partial_prefixes:
+            from vllm.config import KVTransferConfig
+
+            if not self.offloading:
+                raise ValueError("Partial prefix matching requires host cache space")
+            # Set this on the engine. Do not change global connector settings
+            # for other vLLM instances. Qwen's recurrent and attention blocks
+            # must both support the selected interval.
+            options["prefix_match_unit"] = kv_prefix_tokens
+            options["kv_transfer_config"] = KVTransferConfig(
+                kv_connector="SimpleCPUOffloadConnector",
+                kv_role="kv_both",
+                kv_connector_extra_config={"cpu_bytes_to_use": kv_offload_gib << 30},
+            )
+        elif self.offloading:
             options.update(kv_offloading_size=kv_offload_gib, kv_offloading_backend="native")
         if prompt_lookup_tokens and prompt_lookup_backend in ("table", "table_local"):
             from mrrobo.proxy.draft import check_table
@@ -161,7 +178,16 @@ class LocalVLLMSampler:
         if self.offloading:
             # Prefixes depend on the active adapter, including Qwen's recurrent
             # states. Clear both stores while idle, before releasing the GPU.
-            if not await self.engine.reset_prefix_cache(reset_connector=True):
+            # The simple connector can finish a request before its final
+            # device-to-host transfer releases the block. Its reset reports
+            # False until both pools are empty. Never sleep on a failed reset.
+            waits = (0, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0) if self.partial_prefixes else (0,)
+            for delay in waits:
+                if delay:
+                    await asyncio.sleep(delay)
+                if await self.engine.reset_prefix_cache(reset_connector=True):
+                    break
+            else:
                 raise RuntimeError("Failed to clear the GPU and host prefix caches before training")
         else:
             await self.engine.reset_prefix_cache()
@@ -276,6 +302,7 @@ def make_sampler(cfg: Any, renderer: Any) -> Sampler:
         prompt_lookup_table=cfg.sampling.prompt_lookup_table,
         max_num_batched_tokens=cfg.sampling.max_num_batched_tokens,
         kv_offload_gib=cfg.sampling.kv_offload_gib,
+        kv_prefix_tokens=cfg.sampling.kv_prefix_tokens,
         reuse_images=cfg.workers.rollout_lanes > 1,
         max_images=cfg.sampling.max_images,
     )

@@ -86,6 +86,41 @@ def test_invalid_host_cache_size(size):
         SamplingConfig(kv_offload_gib=size)
 
 
+@pytest.mark.parametrize("host,interval", [(0, 64), (8, 0), (8, -1), (8, 2.5), (8, True)])
+def test_partial_prefix_requires_host_space_and_a_positive_integer(host, interval):
+    with pytest.raises(ValueError, match="kv_prefix_tokens"):
+        SamplingConfig(kv_offload_gib=host, kv_prefix_tokens=interval)
+
+
+def test_partial_prefix_drains_both_pools_before_sleep(monkeypatch):
+    builder = SimpleNamespace(from_engine_args=lambda args: args)
+    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(AsyncEngineArgs=dict))
+    monkeypatch.setitem(sys.modules, "vllm.config", SimpleNamespace(KVTransferConfig=dict))
+    monkeypatch.setitem(sys.modules, "vllm.v1.engine.async_llm", SimpleNamespace(AsyncLLM=builder))
+    config = RunConfig("test", sampling=SamplingConfig(kv_offload_gib=32, kv_prefix_tokens=64))
+    sampler = make_sampler(config, SimpleNamespace(image_pad_id=1, im_end_id=2))
+    assert sampler.engine["prefix_match_unit"] == 64
+    assert "kv_offloading_size" not in sampler.engine
+    assert sampler.engine["kv_transfer_config"] == {
+        "kv_connector": "SimpleCPUOffloadConnector",
+        "kv_role": "kv_both",
+        "kv_connector_extra_config": {"cpu_bytes_to_use": 32 << 30},
+    }
+    reset = AsyncMock(side_effect=[False, True])
+    engine = SimpleNamespace(sleep=AsyncMock(), reset_prefix_cache=reset)
+    sampler.engine = engine
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    asyncio.run(sampler.sleep())
+    assert reset.await_count == 2
+    assert all(c.kwargs == {"reset_connector": True} for c in reset.await_args_list)
+    engine.sleep.assert_awaited_once_with(level=1)
+    engine.sleep.reset_mock()
+    engine.reset_prefix_cache = AsyncMock(return_value=False)
+    with pytest.raises(RuntimeError, match="prefix caches"):
+        asyncio.run(sampler.sleep())
+    engine.sleep.assert_not_awaited()
+
+
 @pytest.mark.parametrize("retry", ["finite", "cached", "nan"])
 def test_nonfinite_samples_cannot_enter_an_episode(monkeypatch, retry):
     calls = []

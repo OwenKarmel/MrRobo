@@ -141,12 +141,14 @@ class LocalVLLMSampler:
         self._lora: Any | None = None
         self._lora_ids = itertools.count(1)
         self.cache_retries = 0
+        self._recovered_prefixes: dict[str, str] = {}
 
     async def load_adapter(self, name: str, path: str) -> None:
         from vllm.lora.request import LoRARequest
 
         self._lora = LoRARequest(lora_name=name, lora_int_id=next(self._lora_ids), lora_path=path)
         self.adapter_name = name
+        self._recovered_prefixes.clear()
 
     async def sleep(self) -> None:
         if self.offloading:
@@ -167,9 +169,10 @@ class LocalVLLMSampler:
     ) -> SampleResult:
         # Identical starts may later diverge. Retain a growing prefix per
         # episode, including the recurrent states for speculative decoding.
-        salt = None
-        if self.isolate_prefixes and episode_key is not None:
-            salt = hashlib.sha256(f"{self.adapter_name}/{episode_key}".encode()).hexdigest()
+        key = salt = None
+        if episode_key is not None:
+            key = hashlib.sha256(f"{self.adapter_name}/{episode_key}".encode()).hexdigest()
+            salt = self._recovered_prefixes.get(key, key if self.isolate_prefixes else None)
         # A failed generation can return NaN log probabilities in place of
         # raising an error. Never feed those tokens to the robot or to GRPO.
         for fresh in (False, True):
@@ -179,9 +182,14 @@ class LocalVLLMSampler:
             if fresh:
                 break
             self.cache_retries += 1
+            # Every later turn extends the suspect prefix. Keep using the
+            # new namespace for this episode, even after a successful retry.
+            salt = uuid.uuid4().hex
+            if key is not None:
+                self._recovered_prefixes[key] = salt
             logger.warning(
-                "Nonfinite policy log probabilities with %d/%d cached tokens. Recomputing the full request.",
-                result.cached_prompt_tokens, len(prompt_ids),
+                "Nonfinite policy log probabilities with %d/%d cached tokens in %s. Recomputing the full request.",
+                result.cached_prompt_tokens, len(prompt_ids), key[:12] if key else "anonymous request",
             )
         raise FloatingPointError("Nonfinite policy log probabilities after a full prompt recomputation")
 
@@ -191,10 +199,7 @@ class LocalVLLMSampler:
         from vllm.sampling_params import RequestOutputKind
 
         prompt: dict[str, Any] = {"prompt_token_ids": collapse_image_pads(prompt_ids, self.image_pad_id)}
-        if fresh:
-            # Use a different namespace for both the GPU and any host blocks.
-            prompt["cache_salt"] = uuid.uuid4().hex
-        elif salt:
+        if salt:
             prompt["cache_salt"] = salt
         if images:
             prompt["multi_modal_data"] = {"image": images}

@@ -128,3 +128,27 @@ def test_prefix_reuse_is_limited_to_one_adapter_and_episode(monkeypatch):
     assert calls[0] == calls[2]
     assert len(set(calls)) == 3
     assert sampler.cache_retries == 0
+
+
+def test_reuse_recomputed_prefix_only_in_the_recovered_episode():
+    from mrrobo.proxy.sampler import LocalVLLMSampler, SampleResult
+
+    sampler = LocalVLLMSampler.__new__(LocalVLLMSampler)
+    sampler.isolate_prefixes = True
+    sampler.adapter_name = "A"
+    sampler._recovered_prefixes = {}
+    sampler.cache_retries = 0
+    calls = []
+
+    async def generate(prompt, images, max_tokens, temperature, fresh, salt):
+        calls.append((fresh, salt))
+        return SampleResult([1], [float("nan") if len(calls) == 2 else -0.2], "stop")
+
+    sampler._generate = generate
+    for ep in ["peer", "bad", "bad", "peer"]:
+        asyncio.run(sampler.sample([7], [], max_tokens=8, temperature=1.0, episode_key=ep))
+    assert sampler.cache_retries == 1
+    assert [fresh for fresh, _ in calls] == [False, False, True, False, False]
+    assert calls[0] == calls[4]
+    assert calls[2][1] == calls[3][1]
+    assert len({salt for _, salt in calls}) == 3

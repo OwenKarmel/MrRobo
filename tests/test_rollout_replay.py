@@ -1,10 +1,49 @@
+import asyncio
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from benchmarks.compare_replays import compare
 from benchmarks.hash_replays import digest
+
+
+@pytest.mark.parametrize("record", [True, False])
+def test_rollout_recorder_initializes_after_start_and_before_requests(monkeypatch, tmp_path, record):
+    from benchmarks import grpo_rollouts as bench
+
+    events = []
+
+    class Run:
+        cache_retries = 0
+
+        def __init__(self, cfg):
+            assert cfg.sampling.kv_offload_gib == 32
+            assert cfg.sampling.kv_prefix_tokens == 64
+
+        def _task_path(self, name):
+            return name
+
+        async def start(self):
+            events.append("start")
+            self.proxy = SimpleNamespace()
+
+        async def rollouts(self, groups, size, prefix):
+            events.append((self.proxy.record_responses, len(groups), size, prefix))
+            raise RuntimeError("end of mock rollout")
+
+        async def aclose(self):
+            events.append("closed")
+
+    monkeypatch.setattr(bench, "RLRun", Run)
+    args = ["--adapter", str(tmp_path), "--out", str(tmp_path / "benchmark"), "--host-kv", "32",
+            "--kv-prefix-tokens", "64", "--size", "8"]
+    if record:
+        args.append("--record-responses")
+    with pytest.raises(RuntimeError, match="end of mock"):
+        asyncio.run(bench.benchmark(bench.arguments(args)))
+    assert events == ["start", (record, 3, 8, "bench0"), "closed"]
 
 
 def test_policy_replay_accepts_compact_responses_and_checks_recording_length(tmp_path):

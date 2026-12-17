@@ -107,7 +107,7 @@ async def benchmark(args):
         await run.aclose()
 
 
-if __name__ == "__main__":
+def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=Path("configs/droid_corrections_grpo.yaml"))
     parser.add_argument("--adapter", type=Path, required=True)
@@ -133,5 +133,9 @@ if __name__ == "__main__":
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--record-responses", action="store_true", help="save exact policy responses for physical replay")
     parser.add_argument("--port", type=int)
+    return parser.parse_args(argv)
+
+
+if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    asyncio.run(benchmark(parser.parse_args()))
+    asyncio.run(benchmark(arguments()))

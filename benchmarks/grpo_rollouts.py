@@ -57,13 +57,13 @@ async def benchmark(args):
     cfg.run_dir.mkdir(parents=True, exist_ok=False)
     (cfg.run_dir / "config.yaml").write_text(dump_config(cfg))
     run = RLRun(cfg)
-    run.proxy.record_responses = args.record_responses
     size = args.size or cfg.train.group_size
     workloads = [[(run._task_path(task), args.seed + trial) for task in args.tasks] for trial in range(args.repeats)]
     start = time.monotonic()
     await run.start()
     print("Started sampler and workers in", time.monotonic() - start, flush=True)
     try:
+        run.proxy.record_responses = args.record_responses
         for i, groups in enumerate(workloads):
             retries = run.cache_retries
             t0 = time.monotonic()

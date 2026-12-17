@@ -112,7 +112,7 @@ def compare(reference, candidate, *, force_atol=0.0, force_rtol=0.0):
         if any(k.startswith("ang_") for k in ref):
             row["max_angular_vel_rad_s"] = 0.0
         if "substep_joint_pos" in ref:
-            row["substeps"] = 8 * min(stop, n)
+            row["substeps"] = 8 * int(min(stop, n))
         for k in ref:
             if k.startswith("rgb_"):
                 mask = ref["frame_steps"] < stop

@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pytest
 
@@ -50,6 +52,7 @@ def test_compare_every_physics_tick_including_terminal_before_autoreset():
     test["pos_mug"][-1] = 999
     row = compare(ref, test)[0]
     assert row["substeps"] == 32
+    assert json.loads(json.dumps(row, allow_nan=False))["substeps"] == 32
     assert row["max_joint_vel_rad_s"] == 2.5
     assert row["max_pos_m"] == 0.1
     assert row["max_force_n"] == 10 and row["contact_disagreements"] == 1

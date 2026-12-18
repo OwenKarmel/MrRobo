@@ -7,7 +7,7 @@
     mrrobo eval  --compare results/base.jsonl results/main.jsonl
     mrrobo proxy configs/main.yaml --adapter runs/main/adapters/step040   (serve a frozen checkpoint)
     mrrobo worker --proxy http://127.0.0.1:8400 --worker-id g0w0
-    mrrobo robotd serve --backend arena --task-dir <task> --seed 0   (robot server for agent harnesses)
+    mrrobo rigd serve --backend fake --seed 0   (robot server for agent harnesses)
 """
 
 from __future__ import annotations
@@ -169,9 +169,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("rest", nargs=argparse.REMAINDER)
     p.set_defaults(fn=lambda a: __import__("mrrobo.train.droid_pipeline", fromlist=["main"]).main(a.rest))
 
-    p = sub.add_parser("robotd", help="robot server for agent harnesses (serve, reset, judge)", add_help=False)
+    p = sub.add_parser("rigd", help="robot server for agent harnesses (serve, reset, park, judge, estop)", add_help=False)
     p.add_argument("rest", nargs=argparse.REMAINDER)
-    p.set_defaults(fn=lambda a: __import__("mrrobo.robotd.__main__", fromlist=["main"]).main(a.rest))
+    p.set_defaults(fn=lambda a: __import__("mrrobo.rigd.__main__", fromlist=["main"]).main(a.rest))
 
     p = sub.add_parser("worker", help="run one simulator worker (inside the Arena runtime)")
     p.add_argument("--proxy", required=True)

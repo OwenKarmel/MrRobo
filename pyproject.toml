@@ -13,6 +13,8 @@ dependencies = [
     "numpy",
     "pyyaml",
     "pillow",
+    "mcap>=1.2,<2",
+    "pyroute2>=0.8; sys_platform == 'linux'",
     "httpx",
 ]
 
@@ -36,8 +38,7 @@ dev = ["pytest", "scipy", "fastapi", "uvicorn", "jinja2", "transformers>=5.10", 
 
 [project.scripts]
 mrrobo = "mrrobo.cli:main"
-robot = "mrrobo.robotd.client:main"
-robot-mcp = "mrrobo.robotd.mcp:main"
+rigd = "mrrobo.rigd.__main__:main"
 
 # inspect-robots discovers these without importing mrrobo first:
 #   inspect-robots run --task mrrobo -T task_dir=... --embodiment mrrobo_franka -E scene=...
@@ -59,6 +60,8 @@ include = ["mrrobo*"]
 
 [tool.setuptools.package-data]
 "mrrobo.tasks" = ["templates/*", "templates/**/*"]
+"mrrobo.harbor" = ["rig/*"]
+"mrrobo.rigd" = ["*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

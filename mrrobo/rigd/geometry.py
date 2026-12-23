@@ -52,6 +52,9 @@ class Layout:
             x, y = tuple(c * u + s * v for u, v in zip(x, y)), tuple(c * v - s * u for u, v in zip(x, y))
         return tuple(points)
 
+    def table_collision(self, link, a, b, radius):
+        return min(a[2], b[2]) < radius
+
     def violation(self, left, right):
         arms = []
         for bus, q in enumerate((left, right)):
@@ -60,7 +63,7 @@ class Layout:
                 return "workspace"
             links = list(zip(pts, pts[1:], self.radii))
             for j, (a, b, r) in enumerate(links):
-                if min(a[2], b[2]) < r:
+                if self.table_collision(j, a, b, r):
                     return "table"
                 for c, d, t in links[: max(0, j - 2 if j == 5 else j - 1)] + arms:
                     if overlaps(a, b, c, d, r + t):

@@ -73,6 +73,8 @@ class Episode:
         limit=None,
         latency=0.0003,
         isaac=None,
+        camera_dir=None,
+        wall_limit=None,
     ):
         self.buses = buses
         self.backend = backend
@@ -80,6 +82,7 @@ class Episode:
         self.task = task
         self.seed = seed
         self.limit = limit
+        self.wall_limit = wall_limit
         self.latency = latency
         self.events = collections.deque(maxlen=256)
         self.guard = Guard(self.event, layout, self.real)
@@ -105,7 +108,7 @@ class Episode:
             ),
         )
         try:
-            self.cameras = Cameras(self.record, self.scene, outputs, inputs)
+            self.cameras = Cameras(self.record, self.scene, outputs, inputs, camera_dir)
         except Exception:
             self.record.close()
             raise
@@ -250,7 +253,9 @@ class Episode:
             for bus in range(2):
                 if not self.guard.motors[bus, motor].enabled:
                     self.transmit(bus, request(READ, motor, 0xFC, register.to_bytes(8, "little")), now)
-        if self.scene and self.limit and self.scene.time >= self.limit:
+        if self.scene and (
+            (self.limit and self.scene.time >= self.limit) or (self.wall_limit and now >= self.wall_limit)
+        ):
             self.end()
             return
         for b, f in self.guard.tick(now):

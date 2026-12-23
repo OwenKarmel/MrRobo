@@ -178,10 +178,16 @@ class OraclePolicy:
         target = np.clip(np.asarray(wp.target, dtype=np.float64), self._low, self._high)
         wp = replace(wp, target=target)
         assert self._current is not None
-        steps = motion(self._current, wp, self.spec.control_hz)
+        steps = self._motion(wp)
         self._current = target
         self._log(f"call {self.calls}: {wp.label} -> {np.round(target, 3).tolist()} ({len(steps)} steps)")
         return ActionChunk(actions=tuple(Action(data=s) for s in steps), control_hz=self.spec.control_hz)
+
+    def _motion(self, wp: Waypoint) -> list[np.ndarray]:
+        return motion(self._current, wp, self.spec.control_hz)
+
+    def _grasp(self, points, neighbours, table_z, com):
+        return choose_grasp(points, neighbours, table_z, np.zeros(2), com)
 
     # ------------------------------------------------------------------ observation helpers
 
@@ -270,8 +276,8 @@ class OraclePolicy:
         neighbours = [np.zeros((0, 3))] + [self._points(n) for n in near(self._obstacles({name}), points)
                                            if n in self._priv.get("points", {})]
         com = self._priv["objects"][name].get("com")
-        grasp, kind = choose_grasp(points, np.concatenate(neighbours), table_z, np.zeros(2),
-                                   None if com is None else np.asarray(com)[:2])
+        grasp, kind = self._grasp(points, np.concatenate(neighbours), table_z,
+                                  None if com is None else np.asarray(com)[:2])
         yaw = self._yaw_for(grasp.closing_heading)
         cx, cy, gz = (float(v) for v in grasp.center)
         start = self._current[:3].copy()

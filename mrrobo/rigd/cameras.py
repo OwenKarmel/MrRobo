@@ -28,7 +28,12 @@ def frames(stream):
 
 
 class Cameras:
-    def __init__(self, record, scene, outputs, inputs=None):
+    def __init__(self, record, scene, outputs, inputs=None, camera_dir=None):
+        self.camera_dir = camera_dir
+        if camera_dir:
+            camera_dir.mkdir(parents=True, exist_ok=True)
+            for name in VIEWS:
+                (camera_dir / (name + ".jpg")).unlink(missing_ok=True)
         self.record = record
         self.scene = scene
         self.jobs = queue.Queue(maxsize=2)
@@ -99,6 +104,10 @@ class Cameras:
     def write(self, name, data):
         if name in self.outputs and os.write(self.outputs[name], data) != len(data):
             raise OSError("short MJPEG write")
+        if self.camera_dir:
+            tmp = self.camera_dir / (name + ".tmp")
+            tmp.write_bytes(data)
+            tmp.replace(self.camera_dir / (name + ".jpg"))
         self.record.put("camera", name, data)
         self.last_frame[name] = time.monotonic()
         self.ready.add(name)

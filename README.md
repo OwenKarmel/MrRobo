@@ -22,6 +22,9 @@ Hardware forwarding and supervised direct mode still require rig validation.
 Run `scripts/rigd-smoke.sh` for an isolated two-bus test or follow the
 [Harbor quickstart](docs/rigd.md#harbor) for a complete CPU trial with a separate verifier.
 
+The [ReBot DROID guide](docs/rebot.md) covers the scripted Inspect Robots oracle and the
+camera and CAN policy for continuous Rigd simulation on all 29 RoboLab tasks.
+
 ## When to use Harbor
 
 Every LLM-agent episode runs the same code (`mrrobo.train.worker.run_episode`), in one of two ways:

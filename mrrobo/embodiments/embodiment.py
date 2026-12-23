@@ -96,8 +96,31 @@ def arena_argv(spec: SceneSpec) -> list[str]:
     return argv + [spec.arena_env, *spec.arena_args, "--embodiment", spec.embodiment]
 
 
+OWN_SPECS = "mrrobo/"
+"""``spec:`` paths that start with this are MrRobo's own task files (``mrrobo/tasks/robolab``), not Arena's."""
+ROBOLAB_TASKS = "isaaclab_arena_environments/robolab/tasks"
+
+
+def graph_spec_source(arena_env: str) -> Path:
+    """The file behind ``spec:<path>``: under ``ARENA_ROOT``, or one of MrRobo's own (:data:`OWN_SPECS`),
+    copied with its ``external_yaml`` entries resolved as if it lay in Arena's RoboLab task directory."""
+    import yaml
+
+    path = arena_env.removeprefix("spec:")
+    if not path.startswith(OWN_SPECS):
+        return arena_root() / path
+    source = Path(__file__).resolve().parents[2] / path
+    data = yaml.safe_load(source.read_text())
+    includes = data.get("external_yaml", [])
+    includes = [includes] if isinstance(includes, str) else includes
+    data["external_yaml"] = [str((arena_root() / ROBOLAB_TASKS / name).resolve()) for name in includes]
+    out = Path(tempfile.mkdtemp(prefix="mrrobo-own-spec-")) / source.name
+    out.write_text(yaml.safe_dump(data, sort_keys=False))
+    return out
+
+
 def graph_spec_with_embodiment(arena_env: str, embodiment: str) -> Path:
-    """Copy of an Arena graph-spec task (``spec:<path under ARENA_ROOT>``) driven by ``embodiment``.
+    """Copy of a graph-spec task (``spec:<path>``, see :func:`graph_spec_source`) driven by ``embodiment``.
 
     Resolve the graph before replacing the embodiment. RoboLab defines the DROID arm in an
     included scene, and Arena rejects duplicate values when it merges the files.
@@ -105,7 +128,7 @@ def graph_spec_with_embodiment(arena_env: str, embodiment: str) -> Path:
     import yaml
     from isaaclab_arena.environment_spec.arena_env_graph_yaml_loader import load_env_graph_spec_dict
 
-    source = arena_root() / arena_env.removeprefix("spec:")
+    source = graph_spec_source(arena_env)
     data = load_env_graph_spec_dict(source)
     entity_id = (data.get("embodiment") or {}).get("id", "robot")
     data["embodiment"] = {"id": entity_id, "registry_name": embodiment, "params": {}}

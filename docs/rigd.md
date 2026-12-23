@@ -48,7 +48,7 @@ scripts/rigd-trial.sh build/rig/touch -e podman -a oracle --cpus ignore --memory
 
 The CPU smoke image has Python and no video devices. Omit `--cpu-only` to build the SDK image. Full tasks install MotorBridge, rebot_control, LeRobot with reBot support, robstride_dynamics, python-can, can-utils, v4l-utils, OpenCV, ffmpeg and the RS URDF. Scripts in main can read `/workspace/AGENTS.md`. The SDK image needs network access during build and a working UID/GID mapping for apt on rootless hosts.
 
-The generator accepts `touch`, `lift`, `block_in_bin` and `block_on_plate`. These are simplified tabletop tasks with their own detectors. The touch detector latches a visit within 3 cm of the red marker. Lift checks block height at the end. Bin and plate check the final location and release. Only the fake touch task ships an oracle. The original inspect-robots DROID catalog is separate.
+The generator accepts `touch`, `lift`, `block_in_bin` and `block_on_plate`. These are simplified tabletop tasks with their own detectors. The touch detector latches a visit within 3 cm of the red marker. Lift checks block height at the end. Bin and plate check the final location and release. The fake touch task ships an oracle. The [ReBot DROID generator](rebot.md) separately creates 29 `rig-sim` tasks with scripted device policies and matching Inspect Robots scenes.
 
 ### Cameras
 

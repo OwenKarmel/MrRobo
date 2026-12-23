@@ -57,6 +57,21 @@ def serve(a):
     if not real and (a.physical or a.inputs):
         raise ValueError("physical devices require real mode")
     layout, cameras = config(a.config, real)
+    if (a.droid_scene or a.camera_dir or a.wall_limit is not None) and a.backend != "sim":
+        raise ValueError("DROID, camera export and wall limit are simulation-only")
+    if a.wall_limit is not None and not 0 < a.wall_limit < math.inf:
+        raise ValueError("invalid wall limit")
+    if a.droid_scene:
+        from mrrobo.embodiments.scene_spec import SceneSpec
+        from mrrobo.rebot.calibration import LAYOUT
+
+        if a.config:
+            raise ValueError("DROID uses its own fixed simulation calibration")
+        spec = SceneSpec.load(a.droid_scene)
+        if spec.metadata.get("family") != "robolab_droid":
+            raise ValueError("expected a RoboLab DROID agent scene")
+        layout = LAYOUT
+        a.task = spec.task_name
     if a.create_vcan:
         if real:
             raise ValueError("vcan is for simulation only")
@@ -89,7 +104,7 @@ def serve(a):
     if a.backend == "sim":
         from .isaac import Simulator
 
-        isaac = Simulator(layout, a.task, a.seed, a.urdf, cameras)
+        isaac = Simulator(layout, a.task, a.seed, a.urdf, cameras, droid_scene=a.droid_scene)
     server = Server(
         a.host,
         a.port,
@@ -104,6 +119,8 @@ def serve(a):
         inputs=a.inputs,
         signing=os.getenv("RIG_HMAC_KEY", "").encode(),
         limit=a.limit,
+        wall_limit=a.wall_limit,
+        camera_dir=a.camera_dir,
         latency=a.latency_ms / 1000,
         isaac=isaac,
     )
@@ -156,7 +173,11 @@ def main(argv=None):
     s.add_argument("--config", type=Path)
     s.add_argument("--urdf", default="/opt/rebot/urdf/RS/urdf/ReBot_Arm_RS.urdf")
     s.add_argument("--seed", type=int, default=0)
-    s.add_argument("--task", choices=TASKS, default="touch")
+    tasks = s.add_mutually_exclusive_group()
+    tasks.add_argument("--task", choices=TASKS, default="touch")
+    tasks.add_argument("--droid-scene", type=Path, help="RoboLab agent task directory or scene.json")
+    s.add_argument("--camera-dir", type=Path, help="export latest simulated camera JPEGs for local runs")
+    s.add_argument("--wall-limit", type=float, help="simulation wall-clock budget in seconds")
     s.add_argument("--limit", type=float)
     s.add_argument("--latency-ms", type=float, default=0.3)
     s = sub.add_parser("audit")

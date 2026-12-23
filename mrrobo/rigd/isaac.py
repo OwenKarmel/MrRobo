@@ -199,11 +199,16 @@ class Isaac(Scene):
         self.app.close()
 
 
-def _simulate(pipe, layout, task, seed, urdf, cameras):
+def _simulate(pipe, layout, task, seed, urdf, cameras, droid_scene=None):
     """Kit owns its main thread. No network-facing simulator API."""
     from .safety import Guard
 
-    sim = Isaac(layout, task, seed, urdf, cameras)
+    if droid_scene:
+        from mrrobo.rebot.arena import DroidBackend
+
+        sim = DroidBackend(droid_scene, urdf, seed)
+    else:
+        sim = Isaac(layout, task, seed, urdf, cameras)
     guard = Guard(lambda *a, **k: None, layout)
     pipe.send("ready")
     try:
@@ -227,12 +232,13 @@ def _simulate(pipe, layout, task, seed, urdf, cameras):
 class Simulator:
     """Keep CAN responsive while the GPU is rendering. Only one batch in flight."""
 
-    def __init__(self, *args):
+    def __init__(self, *args, droid_scene=None):
         import multiprocessing
 
         ctx = multiprocessing.get_context("spawn")
         self.pipe, child = ctx.Pipe()
-        self.process = ctx.Process(target=_simulate, args=(child, *args))
+        self.droid_scene = droid_scene
+        self.process = ctx.Process(target=_simulate, args=(child, *args, droid_scene))
         self.process.start()
         child.close()
         self.ready()
@@ -263,6 +269,9 @@ class Simulator:
             raise TimeoutError("Isaac failed to return the final physics state")
         self.time, self.success, states, images = self.pipe.recv()
         for key, state in zip(guard.motors, states, strict=True):
+            # ENABLE/STOP can arrive while this physics batch is in flight.
+            # The bus owner has already acknowledged the new drive mode.
+            state.mode = 2 if guard.motors[key].enabled else 0
             guard.observe(key, state, now)
         if images:
             cameras.jobs.put_nowait(images)
@@ -280,7 +289,12 @@ class Simulator:
         if now >= self.time + DT:
             steps = min(8, int((now - self.time) / DT))
             # Preserve physics ticks. Drop render slots when falling behind.
-            render = self.time >= self.next_render and now - self.time < 0.05 and not cameras.jobs.full()
+            # A busy DROID scene can run below real time. Even then, keep
+            # delivering frames while the client thinks and sends commands.
+            due = self.time >= self.next_render and now - self.time < 0.05
+            if self.droid_scene and self.time >= self.next_render + 0.20:
+                due = True
+            render = due and not cameras.jobs.full()
             if render:
                 self.next_render = self.time + 1 / 30
             self.pipe.send(([(m.enabled, m.target) for m in guard.motors.values()], steps, render))

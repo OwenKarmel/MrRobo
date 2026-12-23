@@ -23,6 +23,7 @@ dependencies = [
 # installs and tests without them. Harbor is a separate tool install: uv tool install harbor --with mrrobo.
 
 [project.optional-dependencies]
+rebot = ["opencv-python-headless>=4.8", "scipy"]
 # Policy proxy + local sampler (vLLM) + local trainer (PEFT), for the learner GPU.
 local = [
     "vllm==0.34.0",
@@ -34,7 +35,7 @@ local = [
 ]
 # Remote backend (policy_backend: tinker). Declared for the remote path; not implemented yet.
 tinker = ["tinker==0.41.0", "fastapi", "uvicorn", "transformers>=5.10", "jinja2"]
-dev = ["pytest", "scipy", "fastapi", "uvicorn", "jinja2", "transformers>=5.10", "torch", "torchvision"]
+dev = ["opencv-python-headless>=4.8", "pytest", "scipy", "fastapi", "uvicorn", "jinja2", "transformers>=5.10", "torch", "torchvision"]
 
 [project.scripts]
 mrrobo = "mrrobo.cli:main"
@@ -44,12 +45,14 @@ rigd = "mrrobo.rigd.__main__:main"
 #   inspect-robots run --task mrrobo -T task_dir=... --embodiment mrrobo_franka -E scene=...
 [project.entry-points."inspect_robots.embodiments"]
 mrrobo_franka = "mrrobo.embodiments.embodiment:franka_embodiment"
+mrrobo_rebot = "mrrobo.rebot.inspect:rebot_embodiment"
 
 [project.entry-points."inspect_robots.tasks"]
 mrrobo = "mrrobo.tasks.inspect_task:mrrobo_task"
 
 [project.entry-points."inspect_robots.policies"]
 mrrobo_oracle = "mrrobo.embodiments.oracle:oracle_policy"
+mrrobo_rebot_oracle = "mrrobo.rebot.inspect:rebot_oracle"
 
 [build-system]
 requires = ["setuptools>=77"]
@@ -59,7 +62,7 @@ build-backend = "setuptools.build_meta"
 include = ["mrrobo*"]
 
 [tool.setuptools.package-data]
-"mrrobo.tasks" = ["templates/*", "templates/**/*"]
+"mrrobo.tasks" = ["robolab/*.yaml", "templates/*", "templates/**/*"]
 "mrrobo.harbor" = ["rig/*"]
 "mrrobo.rigd" = ["*.json"]
 

@@ -2,6 +2,7 @@
 
 import argparse
 import ipaddress
+import math
 import shutil
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -36,10 +37,60 @@ ENTRYPOINT []
 DEVICES = ["${RIG_CAM_" + name + ":?}" for name in ("TOP", "LEFT", "RIGHT")]
 
 
-def generate(path, variant, task="touch", *, url=None, instruction=None, cpu_only=False):
+def _droid_files(path, src, scene):
+    # Keep task graphs, simulator code and success tests in the rig service.
+    (src.parent / "scene.json").write_text(scene.to_json() + "\n")
+    for directory in ("embodiments", "tasks/robolab"):
+        shutil.copytree(
+            HERE.parent / directory, src / directory, dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+    (src / "rebot").mkdir(exist_ok=True)
+    for module in ("__init__", "arena", "calibration"):
+        shutil.copyfile(HERE.parent / f"rebot/{module}.py", src / f"rebot/{module}.py")
+    # The solution runs on the agent side with only the public device contract.
+    solution = path / "solution"
+    client = solution / "mrrobo"
+    for package, modules in {
+        "rigd": ("geometry", "protocol"),
+        "rebot": ("calibration", "control", "vision", "rigd_policy"),
+    }.items():
+        (client / package).mkdir(parents=True, exist_ok=True)
+        for module in ("__init__", *modules):
+            name = f"{package}/{module}.py"
+            shutil.copyfile(HERE.parent / name, client / name)
+    (client / "__init__.py").touch()
+    name = scene.task_name.removeprefix("droid-")
+    (solution / "solve.sh").write_text(
+        '#!/bin/sh\nset -eu\nexport PYTHONPATH="$(dirname "$0")"\n'
+        f'exec python3 -m mrrobo.rebot.rigd_policy {name}\n'
+    )
+
+
+def generate(path, variant, task="touch", *, url=None, instruction=None, cpu_only=False,
+             droid_scene=None, wall_limit=None):
     direct = variant == "rig-direct"
     real = variant == "rig-real" or direct
     isaac = variant == "rig-sim"
+    layout = Layout()
+    calibration = ""
+    table_z = 0
+    if droid_scene is not None:
+        from mrrobo.rebot.calibration import CAMERAS, LAYOUT, TABLE_Z
+        from mrrobo.rebot.vision import TASKS as DROID
+
+        if not isaac or droid_scene.task_name not in {f"droid-{name}" for name in DROID}:
+            raise ValueError("expected a supported DROID task on rig-sim")
+        layout = LAYOUT
+        table_z = TABLE_Z
+        calibration = (
+            f"\nBase positions in metres are {layout.bases}, with yaw {layout.yaw} radians. "
+            f"Camera (eye, centre, up) triples are {CAMERAS}. Focal length is 1400 pixels "
+            "and the principal point is (640, 360)."
+        )
+        instruction = droid_scene.instruction
+    if wall_limit is not None and (not isaac or not 0 < wall_limit < math.inf):
+        raise ValueError("expected a positive finite wall limit on rig-sim")
     if cpu_only and variant != "rig-fake":
         raise ValueError("CPU-only is for rig-fake")
     if variant not in ("rig-sim", "rig-real", "rig-direct", "rig-fake") or task not in TASKS:
@@ -132,10 +183,10 @@ SocketCAN can0 drives the left arm and can1 the right at 1 Mbps.
 Use extended RobStride private frames, host 0xFD, MIT mode only.
 IDs 1–3 are RS06, 4–6 RS00, and 7 the RS00 gripper.
 Use radians, rad/s, Nm and °C. Gripper travel from 0 to 1 opens the fingers.
-Joint intervals in ID order are {LIMITS}. Nominal rest is {Layout().rest}.
-The table is z=0 with +x forward, +y left and +z up.
+Joint intervals in ID order are {LIMITS}. Nominal rest is {layout.rest}.
+The table is z={table_z} with +x forward, +y left and +z up.
 {protection}
-{cameras}
+{cameras}{calibration}
 """)
     dockerfile = (
         "FROM python:3.12-slim-bookworm\nWORKDIR /workspace\nCOPY AGENTS.md .\n"
@@ -171,7 +222,10 @@ The table is z=0 with +x forward, +y left and +z up.
             + ("" if cpu_only else "RUN apt-get update && apt-get install -y v4l-utils\n")
             + RIG
         )
-        command = f"exec python -m mrrobo.rigd serve --create-vcan --host 0.0.0.0 --backend {variant[4:]} --task {task} --log /episodes --seed ${{RIG_SEED:-0}}"
+        scene_arg = "--droid-scene /srv/scene.json" if droid_scene is not None else f"--task {task}"
+        command = f"exec python -m mrrobo.rigd serve --create-vcan --host 0.0.0.0 --backend {variant[4:]} {scene_arg} --log /episodes --seed ${{RIG_SEED:-0}}"
+        if wall_limit is not None:
+            command += f" --wall-limit {wall_limit}"
         if not cpu_only:
             command += " --outputs /dev/rigcam0 /dev/rigcam1 /dev/rigcam2"
         rig = {
@@ -194,10 +248,13 @@ The table is z=0 with +x forward, +y left and +z up.
         if not cpu_only:
             rig["devices"] = [f"{dev}:/dev/rigcam{i}" for i, dev in enumerate(DEVICES)]
         if isaac:
-            shutil.copyfile(HERE.parent / "rigd/rebot_b601_rs_bimanual.json", root / "layout.json")
-            with (root / "Dockerfile").open("a") as docker:
-                docker.write("COPY layout.json /srv/layout.json\n")
-            rig["command"][2] += " --config /srv/layout.json"
+            if droid_scene is not None:
+                _droid_files(path, src, droid_scene)
+            else:
+                shutil.copyfile(HERE.parent / "rigd/rebot_b601_rs_bimanual.json", root / "layout.json")
+                with (root / "Dockerfile").open("a") as docker:
+                    docker.write("COPY layout.json /srv/layout.json\n")
+                rig["command"][2] += " --config /srv/layout.json"
             rig["devices"].append("nvidia.com/gpu=${MRROBO_GPU:?}")
             rig["shm_size"] = "16gb"
         services["rig"] = rig

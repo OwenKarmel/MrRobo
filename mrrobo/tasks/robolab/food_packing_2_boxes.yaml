@@ -1,0 +1,70 @@
+# After RoboLab's FoodPacking2BoxesTask, which Arena has not ported. Same format as Arena's robolab/tasks/*.yaml;
+# external_yaml is relative to that directory.
+env_name: food_packing_2_boxes
+external_yaml:
+- ../robolab_defaults.yaml
+embodiment:
+  id: droid
+  registry_name: droid_abs_joint_pos
+  params: {}
+background:
+  id: table_oak_robolab
+  registry_name: table_oak_robolab
+  params: {}
+objects:
+- id: jello_box
+  registry_name: jello_ycb_robolab
+  params: {}
+- id: macaroni_box
+  registry_name: macaroni_and_cheese_hope_robolab
+  params: {}
+- id: bin_a06
+  registry_name: bin_a06_vomp_robolab
+  params: {}
+- id: spam_can
+  registry_name: spam_can_ycb_robolab
+  params: {}
+- id: canned_peaches
+  registry_name: canned_peaches_hope_robolab
+  params: {}
+relations:
+- kind: is_anchor
+  subject: table_oak_robolab
+  reference: null
+  params: {}
+- kind: 'on'
+  subject: jello_box
+  reference: table_oak_robolab
+  params: {}
+- kind: 'on'
+  subject: macaroni_box
+  reference: table_oak_robolab
+  params: {}
+- kind: 'on'
+  subject: bin_a06
+  reference: table_oak_robolab
+  params: {}
+- kind: 'on'
+  subject: spam_can
+  reference: table_oak_robolab
+  params: {}
+- kind: 'on'
+  subject: canned_peaches
+  reference: table_oak_robolab
+  params: {}
+task:
+  composition: parallel
+  description: Pack boxed foods into the bin
+  subtasks:
+  - kind: PickAndPlaceTask
+    params:
+      pick_up_object: jello_box
+      destination_location: bin_a06
+      background_scene: table_oak_robolab
+      episode_length_s: 60.0
+  - kind: PickAndPlaceTask
+    params:
+      pick_up_object: macaroni_box
+      destination_location: bin_a06
+      background_scene: table_oak_robolab
+      episode_length_s: 60.0

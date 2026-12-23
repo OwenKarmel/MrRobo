@@ -71,3 +71,5 @@ For a local run, set `REBOT_WALL_LIMIT` to the final budget in seconds. The equi
 The B601-RS bases face forward at `(0.170, +0.300, 0.003)` m on the left and `(0.170, −0.300, 0.003)` m on the right. This matches the 60 cm centre spacing and 14 cm front inset in EHSBench. A 16.8 cm steel extension continues the RoboLab tabletop toward the operator, supporting both feet at the original surface height. This keeps DROID objects, cameras and task coordinates in place. The parked arms fold back to clear the overhead view.
 
 The frame uses +x forward, +y left and +z up. The overhead camera looks straight down from `(0.545, 0, 1.50)` m, with +x up and +y left in the image. Its focal length is 1400 pixels at 1280 × 720. The RGB detector masks the projected feet. The simulator and the WebXR leader share the [fixture calibration](../mrrobo/rebot/calibration.py), including the fingertip height check and the inter-arm capsule clearances. Hardware layouts and guards retain their existing settings.
+
+For headset and scripted simulation clients, see the [local DROID interface](teleop.md).

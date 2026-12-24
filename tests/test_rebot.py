@@ -466,3 +466,32 @@ def test_condiment_order_and_drop_spacing(monkeypatch):
     assert np.min(distances[np.triu_indices(4, 1)]) > 0.09
     assert np.all(np.abs(drops - centre) < [0.15, 0.09])
     assert jobs[1].pick[2] < jobs[1].place[2] < jobs[1].pick[2] + 0.06
+
+
+@pytest.mark.parametrize("kd", [1.0, 3.0])
+def test_gripper_damping_does_not_reverse_velocity_in_one_step(kd):
+    from mrrobo.rebot.arena import ARMATURE, DT, FINGER_MASS, TRAVEL, finger_force
+
+    # The safety hold uses kp=20, kd=1. At 240 Hz the old explicit
+    # damper reversed a sliding pad's velocity and increased its energy.
+    cmd = Control(0.8, kp=20, kd=kd)
+    for direction in (-1, 1):
+        velocity = direction * 8.0
+        acceleration = finger_force(cmd, cmd.position, velocity) / (FINGER_MASS + ARMATURE)
+        assert 0 <= (velocity + DT * acceleration / TRAVEL) / velocity < 1
+
+
+def test_gripper_hold_settles_with_bounded_torque():
+    from mrrobo.rebot.arena import ARMATURE, DT, FINGER_MASS, TRAVEL, finger_force
+    from mrrobo.rigd.protocol import MODELS
+
+    cmd = Control(0.8, kp=20, kd=1)
+    q, v = 0.65, -10.54  # second trial at the start of the hold
+    for _ in range(160):
+        force = finger_force(cmd, q, v)
+        assert abs(force * 2 * TRAVEL) <= MODELS[7].torque
+        v += DT * force / ((FINGER_MASS + ARMATURE) * TRAVEL)
+        q += DT * v
+        assert 0 <= q <= 1
+    assert q == pytest.approx(0.8, abs=1e-4)
+    assert abs(v) < 0.001

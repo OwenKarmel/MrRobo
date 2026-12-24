@@ -56,6 +56,8 @@ python -m mrrobo.rebot.rigd_policy onion_on_plate --preview --camera-dir /path/t
 
 For [Harbor](rigd.md#harbor), use the corresponding directory under `build/rebot-tasks/rig-sim` with `scripts/rigd-trial.sh` and the oracle agent. That path needs the three loopback devices described in the [camera setup](rigd.md#cameras). Only the rig service gets the scene and simulator. The reference solution uses `/dev/video0`, `can0` and `can1`. It refuses hardware buses.
 
+The DROID simulator solves finger impedance implicitly at 240 Hz using the RS finger mass, slide armature and 50 mm/rad travel. A high damping gain during a hold can otherwise reverse a slide's motion in one explicit step and inject energy into a nearby object. The independent finger forces still share the motor torque limit.
+
 ## Wall-clock calibration
 
 The last JSON line of a completed policy log reports client wall time in `seconds` and its triple in `three_times_seconds`. For calibration, record successful runs on the intended worker and choose representative scripted times. The generator accepts a JSON object mapping each selected task name to its **unmultiplied** time in seconds. For example, given `{"onion_on_plate": 20.0}` in `times.json`, this sets a 60-second server budget.

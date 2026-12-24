@@ -11,7 +11,7 @@ from PIL import Image
 
 from mrrobo.embodiments.embodiment import ArenaEmbodiment, arena_argv
 from mrrobo.embodiments.geometry import quat_from_yaw, to_np
-from mrrobo.rigd.protocol import Feedback
+from mrrobo.rigd.protocol import MODELS, Feedback
 from mrrobo.rigd.scene import DT, jpeg
 
 from .calibration import (
@@ -27,6 +27,30 @@ from .calibration import (
 JOINTS = [f"joint{i}" for i in range(1, 7)] + ["gripper_joint1", "gripper_joint2"]
 ARMS = ("robot", "rebot_right")
 DECIMATION = 16
+ARMATURE = 0.025
+FINGER_MASS = 0.0559  # kg per slide in the RS URDF
+TRAVEL = 0.05  # metres per motor radian, per slide
+
+
+def finger_force(command, position, velocity):
+    """Solve the slide's impedance at the end of this physics tick.
+
+    Two slides share one motor torque. In motor coordinates their reflected
+    inertia is 2*m*r². Applying a stale damping force for a whole tick can
+    reverse the velocity and add energy, especially on a watchdog hold.
+    Substitute v_next = v + dt*tau/I and q_next = q + dt*v_next into the
+    PD law before clipping the resulting torque to the motor limit.
+    """
+    inertia = 2 * (FINGER_MASS + ARMATURE) * TRAVEL**2
+    damping = command.kd + DT * command.kp
+    torque = (
+        command.kp * (command.position - position)
+        + command.kd * command.velocity
+        - damping * velocity
+        + command.torque
+    ) / (1 + DT * damping / inertia)
+    limit = MODELS[7].torque
+    return max(-limit, min(limit, torque)) / (2 * TRAVEL)
 
 
 def robot_usd(urdf, directory):
@@ -125,7 +149,7 @@ def configure(cfg, usd):
             rigid_props=sim.RigidBodyPropertiesCfg(disable_gravity=False),
         )
         rest = dict(
-            zip(JOINTS, [*LAYOUT.rest[:6], *[LAYOUT.rest[6] * 0.05] * 2], strict=True)
+            zip(JOINTS, [*LAYOUT.rest[:6], *[LAYOUT.rest[6] * TRAVEL] * 2], strict=True)
         )
         arm = ArticulationCfg(
             prim_path="{ENV_REGEX_NS}/" + ("Robot" if b == 0 else "Right"),
@@ -137,7 +161,7 @@ def configure(cfg, usd):
             ),
             actuators={
                 "arm": ImplicitActuatorCfg(
-                    joint_names_expr=[".*"], stiffness=0.0, damping=0.0, armature=0.025
+                    joint_names_expr=[".*"], stiffness=0.0, damping=0.0, armature=ARMATURE
                 )
             },
         )
@@ -233,7 +257,7 @@ class DroidScene(ArenaEmbodiment):
             )
             obj.write_root_velocity_to_sim(torch.zeros((1, 6), device=self.device))
         self.rest = torch.tensor(
-            [[*LAYOUT.rest[:6], *[LAYOUT.rest[6] * 0.05] * 2]], device=self.device
+            [[*LAYOUT.rest[:6], *[LAYOUT.rest[6] * TRAVEL] * 2]], device=self.device
         )
         self.zero = torch.zeros_like(self.rest)
         for arm, ids in zip(self.arms, self.ids):
@@ -277,10 +301,10 @@ class DroidScene(ArenaEmbodiment):
                 # it so an off-centre contact cannot drive the other finger shut.
                 jaw = motors[-1]
                 forces = [
-                    10 * jaw.target.effort(7, p, v) if jaw.enabled else 0.0
+                    finger_force(jaw.target, p, v) if jaw.enabled else 0.0
                     for p, v in self.jaws[b]
                 ]
-                u[6] = sum(forces) / 20
+                u[6] = sum(forces) * TRAVEL
                 tau = self._torch.tensor(
                     [[*u[:6], *forces]], device=self.device, dtype=self._torch.float32
                 )
@@ -293,9 +317,9 @@ class DroidScene(ArenaEmbodiment):
         for b, arm in enumerate(self.arms):
             pos = to_np(arm.data.joint_pos)[0, self.ids[b]]
             vel = to_np(arm.data.joint_vel)[0, self.ids[b]]
-            self.jaws[b] = list(zip(20 * pos[6:], 20 * vel[6:]))
-            pos[6] = (pos[6] + pos[7]) * 10
-            vel[6] = (vel[6] + vel[7]) * 10
+            self.jaws[b] = list(zip(pos[6:] / TRAVEL, vel[6:] / TRAVEL))
+            pos[6] = (pos[6] + pos[7]) / (2 * TRAVEL)
+            vel[6] = (vel[6] + vel[7]) / (2 * TRAVEL)
             for j in range(7):
                 key = b, j + 1
                 guard.observe(

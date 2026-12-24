@@ -75,6 +75,7 @@ class Episode:
         isaac=None,
         camera_dir=None,
         wall_limit=None,
+        mjpeg_devices=False,
     ):
         self.buses = buses
         self.backend = backend
@@ -108,7 +109,7 @@ class Episode:
             ),
         )
         try:
-            self.cameras = Cameras(self.record, self.scene, outputs, inputs, camera_dir)
+            self.cameras = Cameras(self.record, self.scene, outputs, inputs, camera_dir, mjpeg_devices)
         except Exception:
             self.record.close()
             raise

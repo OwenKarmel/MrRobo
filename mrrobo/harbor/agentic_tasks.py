@@ -37,7 +37,7 @@ ENTRYPOINT []
 DEVICES = ["${RIG_CAM_" + name + ":?}" for name in ("TOP", "LEFT", "RIGHT")]
 
 
-def _droid_files(path, src, scene):
+def _droid_files(path, src, scene, mjpeg_devices):
     # Keep task graphs, simulator code and success tests in the rig service.
     (src.parent / "scene.json").write_text(scene.to_json() + "\n")
     for directory in ("embodiments", "tasks/robolab"):
@@ -61,17 +61,20 @@ def _droid_files(path, src, scene):
             shutil.copyfile(HERE.parent / name, client / name)
     (client / "__init__.py").touch()
     name = scene.task_name.removeprefix("droid-")
+    camera_arg = " --camera-dir /cameras" if mjpeg_devices else ""
     (solution / "solve.sh").write_text(
         '#!/bin/sh\nset -eu\nexport PYTHONPATH="$(dirname "$0")"\n'
-        f'exec python3 -m mrrobo.rebot.rigd_policy {name}\n'
+        f'exec python3 -m mrrobo.rebot.rigd_policy {name}{camera_arg}\n'
     )
 
 
 def generate(path, variant, task="touch", *, url=None, instruction=None, cpu_only=False,
-             droid_scene=None, wall_limit=None):
+             droid_scene=None, wall_limit=None, mjpeg_devices=False):
     direct = variant == "rig-direct"
     real = variant == "rig-real" or direct
     isaac = variant == "rig-sim"
+    if mjpeg_devices and not isaac:
+        raise ValueError("MJPEG devices are simulation-only")
     layout = Layout()
     calibration = ""
     table_z = 0
@@ -178,6 +181,13 @@ timeout_sec = 420.0
         if direct
         else f"Zeroing, ID changes, flash and mode changes are locked. Avoid disabling away from rest. A 100 ms silence triggers holds. See {safety}/safety for events."
     )
+    if mjpeg_devices:
+        cameras = (
+            "Top, left and right are raw MJPEG pipes /dev/video0, /dev/video2 and /dev/video4 "
+            "(1280×720, one reader each, variable rate). Use ffmpeg -f mjpeg, not V4L2 ioctls. "
+            "Snapshots: /cameras/{top,left,right}.jpg. "
+            "The RS URDF is /opt/rebot/urdf/RS/urdf/ReBot_Arm_RS.urdf."
+        )
     (env / "AGENTS.md").write_text(f"""# Bimanual reBot B601-RS
 SocketCAN can0 drives the left arm and can1 the right at 1 Mbps.
 Use extended RobStride private frames, host 0xFD, MIT mode only.
@@ -197,10 +207,15 @@ The table is z={table_z} with +x forward, +y left and +z up.
     main = {"cap_drop": ["NET_ADMIN", "NET_RAW"]}
     if not cpu_only:
         shutil.copyfile(TEMPLATES / "ready.sh", env / "ready.sh")
-        main["devices"] = [f"{dev}:/dev/video{2 * i}:rw" for i, dev in enumerate(DEVICES)]
+        if mjpeg_devices:
+            main["volumes"] = ["cameras:/cameras:ro"]
+        else:
+            main["devices"] = [f"{dev}:/dev/video{2 * i}:rw" for i, dev in enumerate(DEVICES)]
         main["environment"] = {
             key: "${" + key + ":-}" for k in ("ID", "PATH") for key in (f"RIG_{k}_{i}" for i in (0, 2, 4))
         }
+    if mjpeg_devices:
+        main["environment"]["RIG_MJPEG_DEVICES"] = "1"
     services = {"main": main}
     if real:
         main["extra_hosts"] = [f"rig:{parsed.hostname}"]
@@ -226,7 +241,9 @@ The table is z={table_z} with +x forward, +y left and +z up.
         command = f"exec python -m mrrobo.rigd serve --create-vcan --host 0.0.0.0 --backend {variant[4:]} {scene_arg} --log /episodes --seed ${{RIG_SEED:-0}}"
         if wall_limit is not None:
             command += f" --wall-limit {wall_limit}"
-        if not cpu_only:
+        if mjpeg_devices:
+            command += " --camera-dir /cameras --mjpeg-devices"
+        elif not cpu_only:
             command += " --outputs /dev/rigcam0 /dev/rigcam1 /dev/rigcam2"
         rig = {
             "build": {"context": "${CONTEXT_DIR}/rig"},
@@ -245,11 +262,14 @@ The table is z={table_z} with +x forward, +y left and +z up.
                 "retries": 90,
             },
         }
-        if not cpu_only:
+        if mjpeg_devices:
+            rig["volumes"].append("cameras:/cameras")
+            rig["devices"] = []
+        elif not cpu_only:
             rig["devices"] = [f"{dev}:/dev/rigcam{i}" for i, dev in enumerate(DEVICES)]
         if isaac:
             if droid_scene is not None:
-                _droid_files(path, src, droid_scene)
+                _droid_files(path, src, droid_scene, mjpeg_devices)
             else:
                 shutil.copyfile(HERE.parent / "rigd/rebot_b601_rs_bimanual.json", root / "layout.json")
                 with (root / "Dockerfile").open("a") as docker:
@@ -258,7 +278,10 @@ The table is z={table_z} with +x forward, +y left and +z up.
             rig["devices"].append("nvidia.com/gpu=${MRROBO_GPU:?}")
             rig["shm_size"] = "16gb"
         services["rig"] = rig
-    (env / "docker-compose.yaml").write_text(yaml.safe_dump({"services": services}, sort_keys=False))
+    compose = {"services": services}
+    if mjpeg_devices:
+        compose["volumes"] = {"cameras": {}}
+    (env / "docker-compose.yaml").write_text(yaml.safe_dump(compose, sort_keys=False))
 
 
 def main():
@@ -268,6 +291,7 @@ def main():
     p.add_argument("--task", choices=TASKS, default="touch")
     p.add_argument("--url")
     p.add_argument("--instruction")
+    p.add_argument("--mjpeg-devices", action="store_true")
     p.add_argument("--cpu-only", action="store_true")
     a = p.parse_args()
     generate(**vars(a))

@@ -309,3 +309,52 @@ def test_recording_failure_stops_the_bridge_without_publishing(tmp_path):
         ep.advance(0.02)
     assert sum(f.kind == STOP for _, _, f in tr.sent) == 14
     assert not (ep.record.path / "result.json").exists()
+
+
+def test_mjpeg_video_pipes(tmp_path):
+    import os
+    import select
+    import time
+    from contextlib import ExitStack
+    from unittest.mock import Mock
+
+    from mrrobo.rigd.cameras import Cameras
+
+    recorder = Mock()
+    cameras = Cameras(recorder, None, [], camera_dir=tmp_path, mjpeg_devices=True)
+    try:
+        with ExitStack() as stack:
+            for index, name in enumerate(("top", "left", "right")):
+                device = tmp_path / f"video{2 * index}"
+                assert device.is_fifo()
+                fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
+                stack.callback(os.close, fd)
+                frame = b"\xff\xd8" + name.encode() * 50000 + b"\xff\xd9"
+                cameras.write(name, frame)
+                data = bytearray()
+                deadline = time.monotonic() + 3
+                while len(data) < len(frame):
+                    assert time.monotonic() < deadline
+                    assert select.select([fd], [], [], 1)[0]
+                    data.extend(os.read(fd, 16384))
+                assert data == frame == (tmp_path / f"{name}.jpg").read_bytes()
+            # Leave large frames unread and close while the pipes are full.
+            for _ in range(4):
+                cameras.write("top", frame)
+            cameras.close()
+        assert recorder.put.call_count == 7
+        assert not cameras.error and not any(t.is_alive() for t in cameras.threads)
+        assert not list(tmp_path.glob("video*"))
+    finally:
+        if not cameras.closed:
+            cameras.close()
+
+
+def test_mjpeg_devices_preserve_existing_files(tmp_path):
+    from mrrobo.rigd.cameras import Cameras
+
+    (tmp_path / "video2").write_bytes(b"keep")
+    with pytest.raises(FileExistsError):
+        Cameras(None, None, [], camera_dir=tmp_path, mjpeg_devices=True)
+    assert (tmp_path / "video2").read_bytes() == b"keep"
+    assert not (tmp_path / "video0").exists()

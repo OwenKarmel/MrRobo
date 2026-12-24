@@ -20,7 +20,15 @@ test -f "$scene/environment/scene.json"
 mkdir -p "$(dirname "$out")"
 mkdir "$out"
 token=$(python -c 'import secrets; print(secrets.token_hex(32))')
-args=()
+args=(--mjpeg-devices)
+if [[ -n ${RIG_VIDEO_OUTPUTS:-} ]]; then
+    IFS=, read -ra outputs <<<"$RIG_VIDEO_OUTPUTS"
+    if [[ ${#outputs[@]} != 3 ]]; then
+        echo "RIG_VIDEO_OUTPUTS requires three comma-separated loopback paths" >&2
+        exit 2
+    fi
+    args+=(--outputs "${outputs[@]}")
+fi
 if [[ -n ${REBOT_URDF:-} ]]; then args+=(--urdf "$REBOT_URDF"); fi
 if [[ -n ${REBOT_WALL_LIMIT:-} ]]; then args+=(--wall-limit "$REBOT_WALL_LIMIT"); fi
 RIG_ADMIN_TOKEN=$token python -m mrrobo.rigd serve --backend sim --create-vcan \

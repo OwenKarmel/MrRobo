@@ -59,6 +59,8 @@ def serve(a):
     layout, cameras = config(a.config, real)
     if (a.droid_scene or a.camera_dir or a.wall_limit is not None) and a.backend != "sim":
         raise ValueError("DROID, camera export and wall limit are simulation-only")
+    if a.mjpeg_devices and not a.camera_dir:
+        raise ValueError("--mjpeg-devices requires --camera-dir")
     if a.wall_limit is not None and not 0 < a.wall_limit < math.inf:
         raise ValueError("invalid wall limit")
     if a.droid_scene:
@@ -121,6 +123,7 @@ def serve(a):
         limit=a.limit,
         wall_limit=a.wall_limit,
         camera_dir=a.camera_dir,
+        mjpeg_devices=a.mjpeg_devices,
         latency=a.latency_ms / 1000,
         isaac=isaac,
     )
@@ -177,6 +180,11 @@ def main(argv=None):
     tasks.add_argument("--task", choices=TASKS, default="touch")
     tasks.add_argument("--droid-scene", type=Path, help="RoboLab agent task directory or scene.json")
     s.add_argument("--camera-dir", type=Path, help="export latest simulated camera JPEGs for local runs")
+    s.add_argument(
+        "--mjpeg-devices",
+        action="store_true",
+        help="stream raw MJPEG via video0, video2 and video4 FIFOs under --camera-dir",
+    )
     s.add_argument("--wall-limit", type=float, help="simulation wall-clock budget in seconds")
     s.add_argument("--limit", type=float)
     s.add_argument("--latency-ms", type=float, default=0.3)

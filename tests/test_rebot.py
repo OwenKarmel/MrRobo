@@ -495,3 +495,19 @@ def test_gripper_hold_settles_with_bounded_torque():
         assert 0 <= q <= 1
     assert q == pytest.approx(0.8, abs=1e-4)
     assert abs(v) < 0.001
+
+
+def test_mjpeg_harbor_devices(tmp_path):
+    generate(tmp_path, "rig-sim", droid_scene=scene(), mjpeg_devices=True)
+    env = tmp_path / "environment"
+    cfg = yaml.safe_load((env / "docker-compose.yaml").read_text())
+    main, rig = (cfg["services"][name] for name in ("main", "rig"))
+    assert "devices" not in main and main["volumes"] == ["cameras:/cameras:ro"]
+    assert main["environment"]["RIG_MJPEG_DEVICES"] == "1"
+    assert "cameras:/cameras" in rig["volumes"]
+    assert "--camera-dir /cameras --mjpeg-devices" in rig["command"][-1]
+    assert "RIG_CAM_TOP" not in str(cfg)
+    assert "--camera-dir /cameras" in (tmp_path / "solution/solve.sh").read_text()
+    assert "MJPEG pipes" in (env / "AGENTS.md").read_text()
+    with pytest.raises(ValueError, match="simulation-only"):
+        generate(tmp_path, "rig-real", mjpeg_devices=True)

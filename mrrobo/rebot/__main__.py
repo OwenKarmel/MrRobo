@@ -13,7 +13,9 @@ from mrrobo.tasks.droid import HELD_OUT, generate_agent
 from .vision import TASKS
 
 
-def catalog(root, out, names=None, *, rig=False, runtimes=None):
+def catalog(root, out, names=None, *, rig=False, runtimes=None, mjpeg_devices=False):
+    if mjpeg_devices and not rig:
+        raise ValueError("--mjpeg-devices requires --rig")
     names = set(names or TASKS)
     if names - TASKS.keys():
         raise ValueError(f"unknown ReBot tasks: {sorted(names - TASKS.keys())}")
@@ -39,6 +41,7 @@ def catalog(root, out, names=None, *, rig=False, runtimes=None):
                 generate(
                     out / "rig-sim" / split / task.name,
                     "rig-sim",
+                    mjpeg_devices=mjpeg_devices,
                     droid_scene=SceneSpec.load(task),
                     wall_limit=3 * runtimes[task.name]
                     if runtimes is not None
@@ -60,12 +63,14 @@ def main():
         type=Path,
         help="JSON mapping from task name to measured scripted seconds",
     )
+    parser.add_argument("--mjpeg-devices", action="store_true", help="use MJPEG pipes instead of host V4L2 nodes")
     args = parser.parse_args()
     paths = catalog(
         args.arena_root or arena_root(),
         args.out,
         args.task,
         rig=args.rig,
+        mjpeg_devices=args.mjpeg_devices,
         runtimes=json.loads(args.runtimes.read_text()) if args.runtimes else None,
     )
     print(f"Wrote {len(paths)} ReBot tasks under {args.out}")

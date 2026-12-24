@@ -52,6 +52,22 @@ The generator accepts `touch`, `lift`, `block_in_bin` and `block_on_plate`. Thes
 
 ### Cameras
 
+#### Rootless simulation
+
+For Isaac hosts without loopback devices, generate tasks with MJPEG streams.
+
+```sh
+python -m mrrobo.rebot build/rebot-pipes --rig --mjpeg-devices --task yellow_block_on_red_block
+# Inside the agent container, capture one overhead image.
+ffmpeg -f mjpeg -probesize 32 -analyzeduration 0 -i /dev/video0 -frames:v 1 -c:v copy top.jpg
+```
+
+The rig writes a per-trial volume mounted read-only by the agent. Its entrypoint links `/dev/video0`, `/dev/video2` and `/dev/video4` to `/cameras/video0`, `/cameras/video2` and `/cameras/video4` for top, left and right respectively. Each named pipe supports one sequential MJPEG reader at a time. Use FFmpeg's MJPEG demuxer. For multiple readers or single snapshots, open `/cameras/top.jpg`, `left.jpg` or `right.jpg` afresh each time. Readers may skip frames when slow. Capture rate follows the renderer. No host camera pool or module loading is needed.
+
+For a standalone server pass `--camera-dir NEW_DIRECTORY --mjpeg-devices` to `serve --backend sim`. The pipes live in that directory for the episode. To expose them in a private agent namespace mount the directory at `/cameras` and create the three links inside that namespace. Keep the host's /dev unchanged. For V4L2 ioctls or camera controls use native loopback devices.
+
+#### Native V4L2
+
 Provision three exclusive-caps v4l2loopback devices per concurrent trial on the host. On a fresh host with unused numbers, one example is
 
 ```sh

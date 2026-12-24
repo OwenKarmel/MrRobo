@@ -54,7 +54,9 @@ To inspect a route without opening CAN, point the client at a directory containi
 python -m mrrobo.rebot.rigd_policy onion_on_plate --preview --camera-dir /path/to/frames
 ```
 
-For [Harbor](rigd.md#harbor), use the corresponding directory under `build/rebot-tasks/rig-sim` with `scripts/rigd-trial.sh` and the oracle agent. That path needs the three loopback devices described in the [camera setup](rigd.md#cameras). Only the rig service gets the scene and simulator. The reference solution uses `/dev/video0`, `can0` and `can1`. It refuses hardware buses.
+For [Harbor](rigd.md#harbor), use the corresponding directory under `build/rebot-tasks/rig-sim` with `scripts/rigd-trial.sh` and the oracle agent. By default the reference solution uses `/dev/video0` on a host with three loopback devices. Add `--mjpeg-devices` to `--rig` at generation time for rootless [MJPEG pipes](rigd.md#cameras) and JPEG snapshots. The reference policy then reads the overhead snapshot. Only the rig service gets the scene and simulator. Both modes use virtual `can0` and `can1` and refuse hardware buses.
+
+The local rollout script also publishes the three MJPEG pipes in the output cameras directory during the episode. To additionally write native loopback devices, set `RIG_VIDEO_OUTPUTS=/dev/video12,/dev/video14,/dev/video16` to three available host loopback nodes in top, left, right order.
 
 The DROID simulator solves finger impedance implicitly at 240 Hz using the RS finger mass, slide armature and 50 mm/rad travel. A high damping gain during a hold can otherwise reverse a slide's motion in one explicit step and inject energy into a nearby object. The independent finger forces still share the motor torque limit.
 

@@ -2,7 +2,7 @@
   "lean_sha256": "76ebcc895e016d8bf26caa00288bc7ac577c2662210dbdf66a60ff753b2f6162",
   "negative_controls": 84,
   "scope": "MrRobo deployment model, conditional on docs/confinement.md",
-  "source_sha256": "75e65534b4e8544c8e6afd6b37fc6cc7416ca4dc0398406061e02a2e3dac9cc6",
+  "source_sha256": "e6f07e934bc9453e4c0ce7098aa34ca5bec759638b7988e12e72c99ef1bb7c51",
   "task_count": 158,
   "tasks": [
     {

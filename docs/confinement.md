@@ -110,11 +110,15 @@ and writes a conflicting score under its own artifact root. The suite checks
 the actual verifier reward and Harbor exception count. Tests supplement
 the proofs and exercise the correspondence to running containers.
 
-The [concurrency test](../verification/overlap.py) starts two fake rigs
-with the same task name and log root. It requires overlapping guest
-execution, distinct network namespaces, separate episode IDs and private
-log directories. Only the moving guest must earn credit, even though each
-guest publishes the opposite score.
+The [concurrency test](../verification/overlap.py) runs a pair of Inspect
+trials against the same local model stub. The stub waits for both requests,
+then tags each conversation. The test checks that each tag appears only in
+the corresponding follow-up prompt and private transcript, and that only
+the trial that closes the gripper earns credit. A second pair runs two
+fake rigs with the same task name and log root. It requires overlapping
+guest execution, distinct network namespaces, separate episode IDs and
+private log directories. Only the moving guest must earn credit, even
+though each guest publishes the opposite score.
 
 For [GPU integration](../verification/isaac_smoke.py), supply a local Podman
 image with this MrRobo revision, Isaac, the offline Arena assets and the

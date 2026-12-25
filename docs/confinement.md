@@ -99,6 +99,7 @@ resulting services run offline.
 scripts/rigd-smoke.sh
 scripts/rigd-redteam.sh
 python -m verification.smoke --engine podman
+python -m verification.overlap --engine podman
 ```
 
 The [Harbor smoke suite](../verification/smoke.py) runs a fake rig, an
@@ -108,6 +109,12 @@ The guest checks interfaces, capability sets and privilege restrictions,
 and writes a conflicting score under its own artifact root. The suite checks
 the actual verifier reward and Harbor exception count. Tests supplement
 the proofs and exercise the correspondence to running containers.
+
+The [concurrency test](../verification/overlap.py) starts two fake rigs
+with the same task name and log root. It requires overlapping guest
+execution, distinct network namespaces, separate episode IDs and private
+log directories. Only the moving guest must earn credit, even though each
+guest publishes the opposite score.
 
 For [GPU integration](../verification/isaac_smoke.py), supply a local Podman
 image with this MrRobo revision, Isaac, the offline Arena assets and the

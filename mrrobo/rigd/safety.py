@@ -7,10 +7,8 @@ from .geometry import LIMITS, Layout
 from .protocol import (
     ENABLE,
     MIT,
-    MODE,
     MODELS,
     READ,
-    RS06,
     SCAN,
     STOP,
     VERSION,
@@ -20,6 +18,7 @@ from .protocol import (
     Frame,
     request,
 )
+from .wire import allowed, control_caps
 
 KEYS = tuple((bus, i) for bus in range(2) for i in MODELS)
 WATCHDOG = 0.100
@@ -79,16 +78,20 @@ class Guard:
         b, i = key
         m = self.motors[key]
         out = cmd.encode(i)
+        # The simulators consume Motor.target even without a physical send.
+        if out.kind != MIT or out.dest != i or not allowed(b, out):
+            self.trip("invalid encoded control", now, "estop")
+            return None
         m.target = Control.decode(out)
         self.targets[b][i - 1] = m.target.position
         m.last_sent = now
         return out
 
-    def hold(self, key, now):
+    def hold(self, key, now, position=None):
         m = self.motors[key]
         if m.enabled:
             kp, kd = (60, 3) if key[1] <= 3 else (20, 1)
-            return self._set(key, Control(m.target.position, 0, kp, kd), now)
+            return self._set(key, Control(m.target.position if position is None else position, 0, kp, kd), now)
         return None
 
     def filter(self, b, f: Frame, now):
@@ -109,15 +112,9 @@ class Guard:
             if not m.enabled:
                 return reject("disabled")
             return self.control(key, f, now)
-        if f.id & 0xFF0000:
-            return reject("reserved bits")
-        if self.real and f.source == 0xFC:
-            return reject("reserved probe address")
-        if f.kind == READ and not any(f.data[2:]):
-            return f
-        if f.kind == SCAN and not any(f.data):
-            return f
-        if f.kind == WRITE and f.data == MODE.to_bytes(8, "little"):
+        if not allowed(b, f):
+            return reject("forbidden command")
+        if f.kind in (READ, SCAN, WRITE):
             return f
         if f.kind == STOP and f.data == VERSION:
             if self.real and not self.at_rest(b, now):
@@ -153,7 +150,7 @@ class Guard:
         up = min(1.05, max(0, (hi - old) * 8))
         down = min(1.05, max(0, (old - lo) * 8))
         p = max(lo + 0.0002, min(hi - 0.0002, max(old - down * dt, min(old + up * dt, raw.position))))
-        kp, kd, tau = (150, 8, 9) if MODELS[i] == RS06 else (50, 3, 3)
+        kp, kd, tau = control_caps(i)
         cmd = Control(
             p,
             max(-down, min(up, raw.velocity)),
@@ -250,8 +247,7 @@ class Guard:
                 if self.layout.violation(*self.targets):
                     self.targets[b][i - 1] = m.target.position
                     self.event("park path blocked", motor=key)
-                m.target = Control(self.targets[b][i - 1])
-                yield b, self.hold(key, now)
+                yield b, self.hold(key, now, self.targets[b][i - 1])
             elif (self.phase != "running" or m.stale) and (
                 now - m.last_sent >= 0.02 or m.last_sent <= self.changed
             ):

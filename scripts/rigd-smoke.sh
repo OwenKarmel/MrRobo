@@ -10,6 +10,7 @@ for bus in can0 can1; do
 done
 export RIG_ADMIN_TOKEN=smoke
 root=$(mktemp -d)
+export RIG_CONTROL_DIR="$root/control"
 echo "Test episodes in $root"
 python -m mrrobo.rigd serve --log "$root" &
 rig=$!
@@ -22,18 +23,24 @@ if command -v motorbridge-cli >/dev/null; then
     motorbridge-cli scan --vendor robstride --channel can0 --start-id 1 --end-id 7 | grep '7 motor(s) found'
 fi
 python - <<'PY'
-import os, socket, time, urllib.error
+import os, socket, time, urllib.error, urllib.request
 from mrrobo.rigd.protocol import Control, Frame, request, STATUS, ENABLE
 from mrrobo.rigd.geometry import Layout
 from mrrobo.rigd.__main__ import request as api
 import numpy as np
 url = 'http://127.0.0.1:7400'
-assert api(url,'result')[0]==202
+assert api('result')[0]==202
+try:
+    urllib.request.urlopen(url + "/result", timeout=2)
+except urllib.error.HTTPError as exc:
+    assert exc.code == 403
+else:
+    raise AssertionError("private result available on public listener")
 os.environ['RIG_ADMIN_TOKEN']='wrong'
 try:
-    api(url,'estop',{})
-except urllib.error.HTTPError as exc:
-    assert exc.code==403
+    api('estop',{})
+except PermissionError:
+    pass
 else:
     raise AssertionError("admin access without token")
 sockets=[]

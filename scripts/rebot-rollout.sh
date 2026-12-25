@@ -1,6 +1,7 @@
 #!/bin/bash
-# Run in a fresh network namespace. The controller only gets the task name,
-# JPEG stream and vcan sockets. Keep collection on the server side.
+# Local development with a trusted controller. A fresh network namespace
+# isolates virtual CAN, but the controller still has host filesystem access.
+# Use generated Harbor tasks for an untrusted controller.
 set -euo pipefail
 if [[ ${1:-} == --pasta ]]; then
     # Kit names shared memory after its PID. Concurrent pasta namespaces can
@@ -31,11 +32,13 @@ if [[ -n ${RIG_VIDEO_OUTPUTS:-} ]]; then
 fi
 if [[ -n ${REBOT_URDF:-} ]]; then args+=(--urdf "$REBOT_URDF"); fi
 if [[ -n ${REBOT_WALL_LIMIT:-} ]]; then args+=(--wall-limit "$REBOT_WALL_LIMIT"); fi
+RIG_CONTROL_DIR=$(mktemp -d)
+export RIG_CONTROL_DIR
 RIG_ADMIN_TOKEN=$token python -m mrrobo.rigd serve --backend sim --create-vcan \
     --droid-scene "$scene" --seed "$2" --camera-dir "$out/cameras" --log "$out/log" \
     "${args[@]}" >"$out/server.log" 2>&1 &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
+trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true; rmdir "$RIG_CONTROL_DIR" || true' EXIT
 until curl --max-time 3 -fs http://127.0.0.1:7400/health >/dev/null; do
     if ! kill -0 "$pid" 2>/dev/null || (( SECONDS > 330 )); then
         tail -n 30 "$out/server.log" >&2
@@ -44,10 +47,10 @@ until curl --max-time 3 -fs http://127.0.0.1:7400/health >/dev/null; do
     sleep .25
 done
 status=0
-env -u RIG_ADMIN_TOKEN -u RIG_HMAC_KEY -u RIG_SEED -u REBOT_USD -u REBOT_URDF \
+env -u RIG_CONTROL_DIR -u RIG_ADMIN_TOKEN -u RIG_HMAC_KEY -u RIG_SEED -u REBOT_USD -u REBOT_URDF \
     -u ARENA_ROOT -u MRROBO_LAYOUT_CACHE python -u -m mrrobo.rebot.rigd_policy \
     "$task" --camera-dir "$out/cameras" | tee "$out/policy.log" || status=$?
-python -m mrrobo.rigd collect --out "$out"
+RIG_ADMIN_TOKEN=$token python -m mrrobo.rigd collect --out "$out"
 cat "$out/result.json"
 echo
 exit "$status"

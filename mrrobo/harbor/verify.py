@@ -1,4 +1,6 @@
-"""Harbor verifier: score the episode's inspect-robots EvalLog and write ``reward.json``.
+"""Score a trusted local Inspect Robots log for analysis.
+
+Generated Harbor tasks use a separate verifier and a private worker export.
 
 ``reward`` is the eval headline (binary success); ``partial`` and ``training_reward`` are the
 secondary metrics, computed by the same ``mrrobo.reward`` code as training.

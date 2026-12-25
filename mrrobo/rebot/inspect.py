@@ -6,6 +6,7 @@ from dataclasses import replace
 import numpy as np
 from PIL import ImageOps
 
+from mrrobo.embodiments.confinement import Trial
 from mrrobo.embodiments.embodiment import _flag
 from mrrobo.embodiments.grasp import HandGeometry, plan_grasp, plan_topdown_grasp
 from mrrobo.embodiments.oracle import OraclePolicy, motion
@@ -62,13 +63,15 @@ class InspectReBot(DroidScene):
     def __init__(
         self, scene, *, urdf="/opt/rebot/urdf/RS/urdf/ReBot_Arm_RS.urdf", **kwargs
     ):
-        from inspect_robots import CameraSpec, ObservationSpace, StateField, StateSpec
-
         super().__init__(scene, **kwargs)
         self.urdf = urdf
         self.set_scene(self.spec)
-        self.info = replace(
-            self.info,
+
+    def _describe(self):
+        from inspect_robots import CameraSpec, ObservationSpace, StateField, StateSpec
+
+        return replace(
+            super()._describe(),
             name="mrrobo_rebot",
             action_space=action_space(),
             observation_space=ObservationSpace(
@@ -93,7 +96,6 @@ class InspectReBot(DroidScene):
             spec.embodiment,
         ):
             self._close_env()
-            self.info = replace(self.info, environment_id="rebot:" + spec.arena_env)
         super().set_scene(
             replace(spec, cameras=tuple(Camera(k, "rig_" + k, 256) for k in VIEWS))
         )
@@ -106,15 +108,15 @@ class InspectReBot(DroidScene):
             )
 
     def reset(self, scene, *, seed=None):
+        self._trial = Trial()
         if self._env is None:
             self.build(self.urdf)
         self.guard = Guard(self._event, LAYOUT)
         self.settle(int((scene.metadata or {}).get("seed", seed or 0)), self.guard)
-        self._env_step = 0
         self.goals = {}
         self.prior = self._eef_state()
         self.targets = np.array([LAYOUT.rest] * 2)
-        return self._observation(scene.instruction)
+        return self._start_trial(scene.instruction)
 
     def _eef_state(self):
         values = np.stack([pose(b, q) for b, q in enumerate(self.guard.measured)])
@@ -137,11 +139,7 @@ class InspectReBot(DroidScene):
         }
 
     def step(self, action):
-        from inspect_robots import StepResult
-
-        x = np.asarray(action.data)
-        if x.shape != (10,) or not np.isfinite(x).all():
-            raise ValueError("expected two finite [x,y,z,yaw,gripper] targets")
+        x = self._begin_step(action, LOW * 2, HIGH * 2)
         g = self.guard
         rejected = []
         for b in range(2):
@@ -169,17 +167,12 @@ class InspectReBot(DroidScene):
             self.step_physics(g)
             if self.done or g.phase != "running":
                 break
-        self._env_step += 1
-        end = self.done or g.phase != "running"
-        truncated = not end and self._env_step >= self.spec.max_env_steps
-        return StepResult(
-            observation=self._observation(None),
-            terminated=end,
-            truncated=truncated,
-            termination_reason=("success" if self.success else "arena_failure")
-            if end
-            else None,
-            info={"success": self.success, "phase": g.phase, "unreachable": rejected},
+        return self._finish_step(
+            action,
+            success=self.success,
+            terminated=self.done or g.phase != "running",
+            truncated=False,
+            info={"phase": g.phase, "unreachable": rejected},
         )
 
 

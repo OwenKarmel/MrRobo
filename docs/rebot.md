@@ -30,6 +30,11 @@ The oracle extends the original DROID planner. It uses the privileged snapshot f
 
 At 15 Hz an action contains two `[x, y, z, yaw, closed]` targets, left arm first. Positions are pad centres in metres in the common table frame. Yaw specifies the finger closing axis in radians, modulo π. Zero opens the hand and one closes it. To leave an arm still, repeat its last target. The observation contains the corresponding ten state values and three letterboxed 256 × 256 RGB views. The simulator runs 16 physics steps per action.
 
+For an untrusted Inspect agent, use the [isolated Harbor setup](../README.md#harbor-tasks)
+and generate with `--rebot`. Include the RS assets at the default path in the
+worker image. The privileged oracle runs only when the trusted launcher sets
+`MRROBO_ORACLE=1`. The local commands in this guide assume trusted policies.
+
 ## Continuous Rigd
 
 The device policy uses the public task name, calibrated overhead RGB, the robot geometry and live motor replies. It has no scene, seed, object poses, depth, task progress or reward input. The client waits up to three seconds for a usable image if the camera starts with black frames.

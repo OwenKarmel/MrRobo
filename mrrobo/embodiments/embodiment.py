@@ -1,7 +1,7 @@
 """inspect-robots ``Embodiment`` over an Isaac Lab-Arena environment with Cartesian control.
 
 Declares a 5-D ``eef_abs_pose`` action ``[x, y, z, yaw, gripper]`` (``ACTION_LABELS``), so the
-unmodified agent policy offers ``move_to``. Each absolute target is converted by the IK layer
+Inspect Robots agent policy offers ``move_to``. Each absolute target is converted by the IK layer
 (``ik_layer``) into the native action of ``franka_ik`` (relative differential IK), or of any
 absolute-IK embodiment. Every step also reports partial-credit flags computed from simulator state
 in ``StepResult.info["subtasks"]``; full success is the Arena task's own ``success`` term.
@@ -27,6 +27,7 @@ from typing import Any
 import numpy as np
 
 from mrrobo.embodiments import geometry as geo
+from mrrobo.embodiments.confinement import Trial, checked_target
 from mrrobo.embodiments.grasp import footprint, sample_mesh_surface
 from mrrobo.embodiments.pick_place import Receptacle
 from mrrobo.embodiments.predicates import SubtaskTracker, WorldState
@@ -202,6 +203,26 @@ class ArenaEmbodiment:
         headless: bool = True,
         privileged: bool = False,
     ) -> None:
+        self.spec = scene if isinstance(scene, SceneSpec) else SceneSpec.load(scene)
+        self.device = device
+        self.headless = headless
+        self.privileged = privileged
+        self.info = self._describe()
+        self._env: Any | None = None
+        self._env_key: tuple | None = None
+        self._torch: Any | None = None
+        self._amap: Any | None = None
+        self._tracker = SubtaskTracker(self.spec)
+        self._progress = ProgressTracker(self.spec)
+        self._step_id = 0
+        self._trial = Trial()
+        self._start_quat_r: np.ndarray | None = None
+        self._finger_heading = 0.0
+        self._table_z = 0.0
+        self._gripper_closed = False
+        self._local_points: dict[str, np.ndarray | None] = {}
+
+    def _describe(self) -> Any:
         from inspect_robots import (
             ActionSemantics,
             Box,
@@ -212,13 +233,9 @@ class ArenaEmbodiment:
             StateSpec,
         )
 
-        self.spec = scene if isinstance(scene, SceneSpec) else SceneSpec.load(scene)
-        self.device = device
-        self.headless = headless
-        self.privileged = privileged
         low = np.asarray(self.spec.workspace_low, dtype=np.float64)
         high = np.asarray(self.spec.workspace_high, dtype=np.float64)
-        self.info = EmbodimentInfo(
+        return EmbodimentInfo(
             name="mrrobo_franka",
             action_space=Box(
                 shape=(len(ACTION_LABELS),),
@@ -247,19 +264,6 @@ class ArenaEmbodiment:
             ),
             environment_id=f"arena:{self.spec.arena_env}",
         )
-        self._env: Any | None = None
-        self._env_key: tuple | None = None
-        self._torch: Any | None = None
-        self._amap: Any | None = None
-        self._tracker = SubtaskTracker(self.spec)
-        self._progress = ProgressTracker(self.spec)
-        self._step_id = 0
-        self._env_step = 0
-        self._start_quat_r: np.ndarray | None = None
-        self._finger_heading = 0.0
-        self._table_z = 0.0
-        self._gripper_closed = False
-        self._local_points: dict[str, np.ndarray | None] = {}
 
     # ------------------------------------------------------------------ Isaac bring-up
 
@@ -320,12 +324,14 @@ class ArenaEmbodiment:
 
     def set_scene(self, spec: SceneSpec) -> None:
         """Switch to another task; the Arena env is rebuilt only if its definition changed."""
+        self._trial = Trial()
         self.spec = spec
+        self.info = self._describe()
         self._tracker = SubtaskTracker(spec)
         self._progress = ProgressTracker(spec)
 
     def _ensure_env(self) -> Any:
-        key = (self.spec.arena_env, self.spec.arena_args, self.spec.embodiment)
+        key = (self.spec.arena_env, self.spec.arena_args, self.spec.embodiment, self.spec.cameras)
         if self._env is not None and self._env_key == key:
             return self._env
         self._ensure_app()
@@ -559,7 +565,7 @@ class ArenaEmbodiment:
 
         r = lambda a: np.round(np.asarray(a, dtype=np.float64), 5).tolist()  # noqa: E731
         log.write(json.dumps({
-            "t": self._env_step, "tcp": r(state.tcp), "tcp_quat": r(state.tcp_quat),
+            "t": self._trial.steps, "tcp": r(state.tcp), "tcp_quat": r(state.tcp_quat),
             "closed": bool(state.gripper_closed), "opening": round(float(state.finger_opening), 5),
             "objects": {k: [r(p), r(q)] for k, (p, q) in poses.items()},
             "speeds": {k: round(float(v), 4) for k, v in state.object_speeds.items()},
@@ -718,7 +724,7 @@ class ArenaEmbodiment:
         from inspect_robots import Observation
 
         self._step_id += 1
-        extra: dict[str, Any] = {"env_step": self._env_step}
+        extra: dict[str, Any] = {"env_step": self._trial.steps}
         if self.privileged:
             extra["privileged"] = _LazyPrivileged(self)
         return Observation(
@@ -802,7 +808,38 @@ class ArenaEmbodiment:
 
     # ------------------------------------------------------------------ Embodiment protocol
 
+    def _start_trial(self, instruction: str) -> Any:
+        observation = self._observation(instruction)
+        self._trial = Trial(live=True)
+        return observation
+
+    def _begin_step(self, action: Any, low: tuple, high: tuple) -> np.ndarray:
+        allowed, reserved = self._trial.reserve(self.spec.max_env_steps)
+        if not allowed:
+            raise RuntimeError("no live Inspect Robots trial with steps remaining")
+        self._trial = reserved
+        return checked_target(action.data, low, high, self.info.action_space.shape)
+
+    def _finish_step(
+        self, action: Any, *, success: bool, terminated: bool, truncated: bool, info: dict,
+    ) -> Any:
+        from inspect_robots import StepResult
+
+        terminated = success or terminated
+        if not terminated and self._trial.steps >= self.spec.max_env_steps:
+            truncated = True
+        result = StepResult(
+            observation=self._observation(None),
+            terminated=terminated,
+            truncated=truncated,
+            termination_reason="success" if success else ("arena_failure" if terminated else None),
+            info={**info, "success": success},
+        )
+        self._trial = self._trial.finish(terminated, truncated, action.terminal is not None)
+        return result
+
     def reset(self, scene: Any, *, seed: int | None = None) -> Any:
+        self._trial = Trial()
         env = self._ensure_env()
         seed = 0 if seed is None else int(seed)
         # inspect-robots passes a seed derived from the episode's; the episode's own keeps blocks shared.
@@ -815,7 +852,6 @@ class ArenaEmbodiment:
         self._randomize(seed)
         self._apply_view()
         self._settle(env)
-        self._env_step = 0
         self._start_state_log(seed)
         state = self._world_state()
         self._tracker.start(state)
@@ -835,7 +871,7 @@ class ArenaEmbodiment:
                 self._drive_to(env, start)
         self._progress.any_order = not self._goal_completion()[1]
         self._progress.start(self._world_state())
-        return self._observation(scene.instruction)
+        return self._start_trial(scene.instruction)
 
     def _settle(self, env: Any) -> None:
         """Hold the arm until every jittered object has come to rest."""
@@ -851,27 +887,18 @@ class ArenaEmbodiment:
         logger.warning("objects still moving after %d settle steps", SETTLE_MAX_STEPS)
 
     def step(self, action: Any) -> Any:
-        from inspect_robots import StepResult
-
+        target = self._begin_step(action, self.spec.workspace_low, self.spec.workspace_high)
         env = self._ensure_env()
-        target = np.clip(
-            np.asarray(action.data, dtype=np.float64),
-            np.asarray(self.spec.workspace_low),
-            np.asarray(self.spec.workspace_high),
-        )
         _, _, terminated, truncated, _ = env.step(self._native_action(target))
-        self._env_step += 1
         world = self._world_state()
         flags = self._tracker.update(world)
         progress = self._progress.update(world, self._tracker)
-        success = self._success(terminated)
-        arena_failure = bool(geo.to_np(terminated).reshape(-1)[0]) and not success
-        return StepResult(
-            observation=self._observation(None),
-            terminated=success or arena_failure,
-            termination_reason="success" if success else ("arena_failure" if arena_failure else None),
+        return self._finish_step(
+            action,
+            success=self._success(terminated),
+            terminated=bool(geo.to_np(terminated).reshape(-1)[0]),
             truncated=bool(geo.to_np(truncated).reshape(-1)[0]),
-            info={"success": success, "subtasks": flags, "progress": progress},
+            info={"subtasks": flags, "progress": progress},
         )
 
     def _success(self, terminated: Any) -> bool:
@@ -885,6 +912,7 @@ class ArenaEmbodiment:
 
     def close(self) -> None:
         global _ACTIVE_APP
+        self._trial = Trial()
         if self._env is not None:
             self._env.close()
             self._env = None

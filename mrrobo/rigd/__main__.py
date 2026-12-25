@@ -9,6 +9,7 @@ import subprocess
 import urllib.request
 from pathlib import Path
 
+from .client import control_path, local_request
 from .geometry import LIMITS, Layout
 from .record import audit
 from .runtime import Buses
@@ -46,7 +47,9 @@ def config(path, real):
 
 
 def serve(a):
-    token = os.environ.get("RIG_ADMIN_TOKEN", "").encode()
+    # Spawned simulator and camera processes do not need operator secrets.
+    token = os.environ.pop("RIG_ADMIN_TOKEN", "").encode()
+    signing = os.environ.pop("RIG_HMAC_KEY", "").encode()
     if not token:
         raise ValueError("set RIG_ADMIN_TOKEN in the server environment")
     if not 0 <= a.latency_ms <= 100 or a.limit is not None and not 0 < a.limit < math.inf:
@@ -74,6 +77,15 @@ def serve(a):
             raise ValueError("expected a RoboLab DROID agent scene")
         layout = LAYOUT
         a.task = spec.task_name
+    virtual = listener = None
+    if a.isolated_bus:
+        from .bus import ADDRESS, INTERFACES, claim, receive
+
+        if real or tuple(a.agent) != INTERFACES or (a.host, a.port) != ADDRESS:
+            raise ValueError("the isolated bus requires the standard virtual interfaces")
+        if a.camera_dir:
+            claim(a.camera_dir)
+        virtual, listener = receive()
     if a.create_vcan:
         if real:
             raise ValueError("vcan is for simulation only")
@@ -83,7 +95,7 @@ def serve(a):
             for dev in a.agent:
                 ip.link("add", ifname=dev, kind="vcan")
                 ip.link("set", index=ip.link_lookup(ifname=dev)[0], state="up")
-    for dev in [] if a.create_vcan else a.agent:
+    for dev in [] if a.create_vcan or a.isolated_bus else a.agent:
         kind = json.loads(subprocess.check_output(["ip", "-details", "-json", "link", "show", dev]))[0][
             "linkinfo"
         ]["info_kind"]
@@ -111,7 +123,8 @@ def serve(a):
         a.host,
         a.port,
         token,
-        buses=Buses(a.agent, a.physical),
+        buses=Buses(a.agent, a.physical, virtual=virtual),
+        status_listener=listener,
         root=a.log,
         task=a.task,
         seed=a.seed,
@@ -119,7 +132,7 @@ def serve(a):
         layout=layout,
         outputs=a.outputs,
         inputs=a.inputs,
-        signing=os.getenv("RIG_HMAC_KEY", "").encode(),
+        signing=signing,
         limit=a.limit,
         wall_limit=a.wall_limit,
         camera_dir=a.camera_dir,
@@ -136,26 +149,23 @@ def serve(a):
     server.run()
 
 
-def request(url, action, data=None):
-    headers = {}
-    if action in ("judge", "park", "estop", "reset"):
-        headers["Authorization"] = "Bearer " + os.environ["RIG_ADMIN_TOKEN"]
-    req = urllib.request.Request(
-        url.rstrip("/") + "/" + action,
-        headers=headers,
-        data=json.dumps(data).encode() if data is not None else None,
-    )
-    with urllib.request.urlopen(req, timeout=35) as response:
-        return response.status, response.read()
+def request(action, data=None, *, url=None):
+    if action in ("health", "safety"):
+        with urllib.request.urlopen((url or "http://127.0.0.1:7400").rstrip("/") + "/" + action, timeout=35) as response:
+            return response.status, response.read()
+    if url is not None:
+        raise ValueError("Rigd control requires a local socket")
+    method = "GET" if action in ("result", "log") else "POST"
+    return local_request(control_path(), method, "/" + action, data, os.environ["RIG_ADMIN_TOKEN"])
 
 
-def collect(url, directory):
-    request(url, "end", {})
-    status, result = request(url, "result")
+def collect(directory):
+    request("end")
+    status, result = request("result")
     if status != 200:
         raise RuntimeError("result not final")
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "episode.jsonl").write_bytes(request(url, "log")[1])
+    (directory / "episode.jsonl").write_bytes(request("log")[1])
     (directory / "result.json").write_bytes(result)
 
 
@@ -166,7 +176,9 @@ def main(argv=None):
     s.add_argument("--backend", choices=["fake", "sim", "real"], default="fake")
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=7400)
-    s.add_argument("--create-vcan", action="store_true")
+    network = s.add_mutually_exclusive_group()
+    network.add_argument("--create-vcan", action="store_true")
+    network.add_argument("--isolated-bus", action="store_true")
     s.add_argument("--agent", nargs=2, default=["can0", "can1"])
     s.add_argument("--physical", nargs=2, default=[])
     s.add_argument("--operator-present", action="store_true")
@@ -193,7 +205,8 @@ def main(argv=None):
     s.add_argument("reward")
     for name in ("collect", "reset", "judge", "estop", "park", "end", "result", "safety", "health"):
         s = sub.add_parser(name)
-        s.add_argument("--url", default="http://127.0.0.1:7400")
+        if name in ("health", "safety"):
+            s.add_argument("--url", default="http://127.0.0.1:7400")
         if name == "reset":
             s.add_argument("--seed", type=int, required=True)
         if name == "judge":
@@ -208,13 +221,13 @@ def main(argv=None):
         print(json.dumps(report))
         return int(report["tamper"])
     if a.action == "collect":
-        return collect(a.url, a.out)
+        return collect(a.out)
     data = None if a.action in ("result", "safety", "health") else {}
     if a.action == "reset":
         data["seed"] = a.seed
     if a.action == "judge":
         data["success"] = a.success == "yes"
-    print(request(a.url, a.action, data)[1].decode())
+    print(request(a.action, data, url=getattr(a, "url", None))[1].decode())
 
 
 if __name__ == "__main__":

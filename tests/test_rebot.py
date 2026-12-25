@@ -85,7 +85,7 @@ task:
     task = tmp_path / "tasks/rig-sim/eval" / BLOCKS
     env = task / "environment"
     rig = yaml.safe_load((env / "docker-compose.yaml").read_text())["services"]["rig"]
-    command = rig["command"][-1]
+    command = " ".join(rig["command"])
     assert "--droid-scene /srv/scene.json" in command and "--config" not in command
     assert "--wall-limit 97.5" in command
     assert SceneSpec.load(env / "rig/src/scene.json").task_name == "droid-" + BLOCKS
@@ -288,6 +288,18 @@ def test_level_fingers_at_long_reach():
     direction = np.array([np.cos(adjusted.heading), np.sin(adjusted.heading)])
     arm = np.subtract(job.pick[:2], LAYOUT.bases[b][:2])
     assert abs(direction @ arm) < 1e-6
+
+
+def test_slow_simulation_still_emits_frames_for_readiness():
+    from mrrobo.rigd.isaac import Simulator
+
+    requests = []
+    sim = Simulator.__new__(Simulator)
+    sim.pipe = SimpleNamespace(send=requests.append)
+    sim.busy, sim.time, sim.next_render, sim.droid_scene = False, 0.21, 0.0, None
+    cameras = SimpleNamespace(jobs=SimpleNamespace(full=lambda: False))
+    sim.advance(SimpleNamespace(motors={}), cameras, now=1.0)
+    assert requests[0][-1] is True
 
 
 def test_inflight_batch_preserves_acknowledged_enable():
@@ -505,7 +517,7 @@ def test_mjpeg_harbor_devices(tmp_path):
     assert "devices" not in main and main["volumes"] == ["cameras:/cameras:ro"]
     assert main["environment"]["RIG_MJPEG_DEVICES"] == "1"
     assert "cameras:/cameras" in rig["volumes"]
-    assert "--camera-dir /cameras --mjpeg-devices" in rig["command"][-1]
+    assert "--camera-dir /cameras --mjpeg-devices" in " ".join(rig["command"])
     assert "RIG_CAM_TOP" not in str(cfg)
     assert "--camera-dir /cameras" in (tmp_path / "solution/solve.sh").read_text()
     assert "MJPEG pipes" in (env / "AGENTS.md").read_text()

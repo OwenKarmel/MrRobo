@@ -28,10 +28,13 @@ from .protocol import (
 from .record import Recorder
 from .safety import Guard
 from .scene import DT, Scene
+from .wire import allowed
 
 
 class Buses:
-    def __init__(self, agent, physical=()):
+    def __init__(self, agent, physical=(), *, virtual=None):
+        if virtual is not None and (physical or len(agent) != 2 or len(virtual) != 2):
+            raise ValueError("pre-bound channels are for two virtual buses only")
         names = (*agent, *physical)
         if len(set(names)) != len(names):
             raise ValueError("agent and physical buses must be distinct")
@@ -40,9 +43,12 @@ class Buses:
         try:
             for real, interfaces in enumerate((agent, physical)):
                 for b, dev in enumerate(interfaces):
-                    sock = socket.socket(socket.PF_CAN, socket.SOCK_RAW, socket.CAN_RAW)
+                    sock = virtual[b] if virtual is not None else socket.socket(
+                        socket.PF_CAN, socket.SOCK_RAW, socket.CAN_RAW
+                    )
                     self.channels[real, b] = sock
-                    sock.bind((dev,))
+                    if virtual is None:
+                        sock.bind((dev,))
                     sock.setblocking(False)
                     self.poll.register(sock, selectors.EVENT_READ, (real, b))
         except Exception:
@@ -126,6 +132,9 @@ class Episode:
     def receive(self, physical, b, raw, now):
         if self.ended:
             return
+        if b not in (0, 1):
+            self.event("invalid bus", bus=b)
+            return
         try:
             f = Frame.unpack(raw)
         except ValueError:
@@ -151,7 +160,12 @@ class Episode:
         if out:
             self.transmit(b, out, now)
 
-    def transmit(self, b, f, now):
+    def transmit(self, b, f, now, *, probe=False):
+        # Check every path, including watchdog holds, shutdown and preflight.
+        if not allowed(b, f, probe=probe, real=self.real):
+            self.event("invalid outgoing command", bus=b, frame=f.dump())
+            self.guard.trip("invalid outgoing command", now, "estop")
+            return
         self.record.put("can", "tx", b, f)
         if self.real:
             try:
@@ -253,14 +267,16 @@ class Episode:
             self.probe_index = (self.probe_index + 1) % 14
             for bus in range(2):
                 if not self.guard.motors[bus, motor].enabled:
-                    self.transmit(bus, request(READ, motor, 0xFC, register.to_bytes(8, "little")), now)
+                    frame = request(READ, motor, 0xFC, register.to_bytes(8, "little"))
+                    self.transmit(bus, frame, now, probe=True)
         if self.scene and (
             (self.limit and self.scene.time >= self.limit) or (self.wall_limit and now >= self.wall_limit)
         ):
             self.end()
             return
         for b, f in self.guard.tick(now):
-            self.transmit(b, f, now)
+            if f is not None:
+                self.transmit(b, f, now)
         while self.pending and self.pending[0][0] <= now:
             _, b, reply = heapq.heappop(self.pending)
             self.reply(b, reply, now)

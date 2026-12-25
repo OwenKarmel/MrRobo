@@ -204,15 +204,25 @@ def test_harbor(tmp_path, variant):
     services = yaml.safe_load((tmp_path / "environment/docker-compose.yaml").read_text())["services"]
     cfg = tomllib.loads((tmp_path / "task.toml").read_text())
     assert cfg["verifier"]["environment_mode"] == "separate"
-    assert "NET_ADMIN" in services["main"]["cap_drop"]
+    assert services["main"]["cap_drop"] == ["ALL"]
+    assert services["main"]["security_opt"] == ["no-new-privileges:true"]
+    assert services["rig"]["network_mode"] == "none"
+    assert cfg["verifier"]["collect"][0]["service"] == cfg["artifacts"][0]["service"] == "rig"
+    assert cfg["artifacts"][0]["source"] == "/rig-export"
+    assert "192.0.2.1" not in str(services) + str(cfg)
     assert "TOKEN" not in str(services["main"])
     assert len(services["main"]["devices"]) == 3
     if real:
-        assert "rig" not in services
-        assert cfg["verifier"]["environment"]["allowed_hosts"] == ["192.0.2.1"]
+        assert services["main"]["network_mode"] == "none"
+        assert services["rig"]["volumes"] == ["${RIG_COLLECT_DIR:?}:/run/rigd:ro"]
+        assert "TOKEN" not in str(services["rig"])
     else:
-        assert cfg["verifier"]["collect"][0]["service"] == cfg["artifacts"][0]["service"] == "rig"
-        assert services["main"]["network_mode"] == "service:rig"
+        assert services["main"]["network_mode"] == "service:bus"
+        assert services["bus"]["network_mode"] == "none"
+        assert services["bus"]["cap_add"] == ["NET_ADMIN"]
+        assert services["bus"]["volumes"] == ["bus:/bus"]
+        assert "cap_add" not in services["rig"]
+        assert "bus:/bus:ro" in services["rig"]["volumes"]
         assert "RIG_ADMIN_TOKEN" in services["rig"]["environment"]
 
 

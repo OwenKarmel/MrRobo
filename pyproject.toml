@@ -20,9 +20,10 @@ dependencies = [
 
 # Isaac Sim, Isaac Lab and Isaac Lab-Arena are dependencies of mrrobo.embodiments, but none of
 # them is on PyPI: they come from the mrrobo-worker image (Arena pinned to commit a72262a0f1, 0.3.0). mrrobo imports them lazily, so everything else
-# installs and tests without them. Harbor is a separate tool install: uv tool install harbor --with mrrobo.
+# installs and tests without them. Harbor is a separate tool install: uv tool install harbor==0.30.0 --with mrrobo.
 
 [project.optional-dependencies]
+verification = ["z3-solver>=4.13", "pytest", "harbor==0.30.0; python_version >= '3.12'"]
 rebot = ["opencv-python-headless>=4.8", "scipy"]
 # Policy proxy + local sampler (vLLM) + local trainer (PEFT), for the learner GPU.
 local = [
@@ -51,6 +52,7 @@ mrrobo_rebot = "mrrobo.rebot.inspect:rebot_embodiment"
 mrrobo = "mrrobo.tasks.inspect_task:mrrobo_task"
 
 [project.entry-points."inspect_robots.policies"]
+mrrobo_agent = "mrrobo.train.inspect_policy:agent_policy"
 mrrobo_oracle = "mrrobo.embodiments.oracle:oracle_policy"
 mrrobo_rebot_oracle = "mrrobo.rebot.inspect:rebot_oracle"
 

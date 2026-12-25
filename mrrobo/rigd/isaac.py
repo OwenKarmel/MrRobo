@@ -289,10 +289,10 @@ class Simulator:
         if now >= self.time + DT:
             steps = min(8, int((now - self.time) / DT))
             # Preserve physics ticks. Drop render slots when falling behind.
-            # A busy DROID scene can run below real time. Even then, keep
-            # delivering frames while the client thinks and sends commands.
+            # A busy simulator can run below real time. Even then, ensure
+            # the startup check and the controller continue receiving frames.
             due = self.time >= self.next_render and now - self.time < 0.05
-            if self.droid_scene and self.time >= self.next_render + 0.20:
+            if self.time >= self.next_render + 0.20:
                 due = True
             render = due and not cameras.jobs.full()
             if render:

@@ -1,0 +1,9 @@
+# The worker build only needs package sources. Keep trials and local tools out.
+*
+!pyproject.toml
+!README.md
+!LICENSE
+!mrrobo/
+!mrrobo/**
+**/__pycache__/
+**/*.pyc

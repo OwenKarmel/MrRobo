@@ -1,14 +1,14 @@
 """Host-side scoring only for supervised direct trials. Never opens a bus."""
 
 import os
+import signal
 import sys
 import threading
 import time
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+from .endpoints import StatusServer, serving
 from .record import atomic
-from .server import Handler
 
 
 class Judge:
@@ -27,8 +27,6 @@ class Judge:
             return self._handle(path, data)
 
     def _handle(self, path, data):
-        if path == "/health":
-            return 200, {"ready": True}
         if path == "/end":
             self.ended = True
             return 200, {"ended": True}
@@ -36,6 +34,7 @@ class Judge:
             self.result = {
                 "reward": int(data["success"]),
                 "backend": "direct",
+                "task": os.environ.get("RIG_TASK", "touch"),
                 "episode": self.root.name,
                 "seconds": time.monotonic() - self.started,
             }
@@ -46,6 +45,11 @@ class Judge:
 
 
 if __name__ == "__main__":
-    server = ThreadingHTTPServer((os.environ["RIG_BIND"], 7400), Handler)
-    server.owner = Judge(Path(sys.argv[1]))
-    server.serve_forever()
+    judge = Judge(Path(sys.argv[1]))
+    stopped = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stopped.set())
+    http = StatusServer(("127.0.0.1", 7400))
+    http.publish(True, "direct", ())
+    with serving(http, judge, hardware=True):
+        stopped.wait()

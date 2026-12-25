@@ -1,21 +1,10 @@
-"""One scripted-oracle episode inside a Harbor task container: the DROID tasks' reference solution.
+"""Run a privileged reference policy in the private Inspect worker.
 
-Harbor's ``oracle`` agent runs each task's ``solution/solve.sh``, which runs this module. The
-episode is :class:`~mrrobo.embodiments.oracle.OraclePolicy` on the privileged agent embodiment,
-through the same ``move_to`` action space and tool-call budget the LLM agent gets, with camera
-frames kept. The outcome goes to ``<out>/result.json`` for the task's verifier, the same file
-``mrrobo.harbor.episode`` writes for the LLM agent::
-
-    python -m mrrobo.harbor.oracle_episode --task-dir /task --seed 0 --out /logs/agent/mrrobo
-
-It also writes ``<out>/agent_view.jsonl``: each oracle move as the LLM-agent tool call that
-commands the same target (``move_to`` naming the dimensions that change, ``sleep`` for a pure
-hold, ``done`` at the end), with the returns an agent would get. Those returns are built by the
-agent's own code: the tool's result note, and the next observation message
-(``inspect_robots_agent``'s observation text, with the held setpoint from a bound ``ToolAdapter``
-and the agent's motion/sleep narration). The camera images in each observation are the stored
-frames at the event's ``t`` (the rollout step, which is the frame index). The ``note`` arguments
-are fixed phrases for each oracle step, standing in for what an LLM would write.
+Only the trusted launcher selects an oracle. The agent sends a start marker
+and receives a completion marker. All observations and results remain in the
+worker export. With Franka the worker also records each oracle move as an
+equivalent agent tool call in agent_view.jsonl. ReBot uses its own bimanual
+oracle and records the Inspect log and frames.
 """
 
 from __future__ import annotations
@@ -137,7 +126,7 @@ class AgentViewOracle(OraclePolicy):
         return chunk
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, close: bool = True) -> int:
     from inspect_robots import eval as inspect_eval
 
     from mrrobo.embodiments.embodiment import ArenaEmbodiment
@@ -147,17 +136,24 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--task-dir", default="/task")
     parser.add_argument("--seed", type=int, required=True)
-    parser.add_argument("--out", default="/logs/agent/mrrobo")
-    parser.add_argument("--log-dir", default="/logs/agent/inspect", help="inspect-robots logs and frames")
+    parser.add_argument("--rebot", action="store_true")
+    parser.add_argument("--out", default="/inspect-export")
+    parser.add_argument("--log-dir", default="/inspect-export/inspect", help="inspect-robots logs and frames")
     args = parser.parse_args(argv)
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     spec = SceneSpec.load(Path(args.task_dir))
-    embodiment = ArenaEmbodiment(spec, privileged=True)
+    if args.rebot:
+        from mrrobo.rebot.inspect import InspectReBot, ReBotOracle
+
+        embodiment = InspectReBot(spec, privileged=True)
+    else:
+        embodiment = ArenaEmbodiment(spec, privileged=True)
     result: dict = {"status": "missing", "seed": args.seed}
     try:
-        policy = AgentViewOracle(spec, embodiment.info, out / "agent_view.jsonl")
+        policy = (ReBotOracle(spec) if args.rebot
+                  else AgentViewOracle(spec, embodiment.info, out / "agent_view.jsonl"))
         logs = inspect_eval(build_task(spec, [args.seed]), policy, embodiment,
                             log_dir=args.log_dir, seed=args.seed, store_frames=True)
         outcomes = outcomes_from_eval_log(logs[0])
@@ -166,7 +162,8 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         (out / "result.json").write_text(json.dumps(result, indent=2))
         print("RESULT " + json.dumps(result), flush=True)
-        embodiment.close()
+        if close:
+            embodiment.close()
     return 0
 
 

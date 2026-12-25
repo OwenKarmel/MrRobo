@@ -1,14 +1,35 @@
-# Rootless Podman with GPUs through CDI; run Harbor with --override-gpus 0 and MRROBO_GPU set.
 services:
   main:
-    devices:
-      - nvidia.com/gpu=${MRROBO_GPU:?set MRROBO_GPU to the index of the GPU to run on}
-    network_mode: host
+    network_mode: none
+    cap_drop:
+    - ALL
+    security_opt:
+    - no-new-privileges:true
+    depends_on:
+    - inspect
+    volumes:
+    - policy:/policy:ro
+  inspect:
+    network_mode: none
+    cap_drop:
+    - ALL
+    security_opt:
+    - no-new-privileges:true
+    build:
+      context: ${CONTEXT_DIR}
+      dockerfile: Dockerfile.inspect
+    command:
+    - sh
+    - -ec
+    - isaaclab.sh -p -m mrrobo.harbor.inspect_channel serve && exec sleep infinity
+    environment:
+      MRROBO_SEED: ${MRROBO_SEED:-}
+      MRROBO_ORACLE: ${MRROBO_ORACLE:-0}
+      MRROBO_EMBODIMENT: franka
     shm_size: 16gb
     volumes:
-      - ${MRROBO_ISAAC_CACHE:?set MRROBO_ISAAC_CACHE}/kit:/isaac-sim/kit/cache
-      - ${MRROBO_ISAAC_CACHE}/ov:/root/.cache/ov
-      - ${MRROBO_ISAAC_CACHE}/glcache:/root/.cache/nvidia/GLCache
-      - ${MRROBO_ISAAC_CACHE}/computecache:/root/.nv/ComputeCache
-      - ${MRROBO_ISAAC_CACHE}/ov-data:/root/.local/share/ov/data
-      - ${MRROBO_LAYOUT_CACHE:-${MRROBO_ISAAC_CACHE}/layouts}:/root/.cache/mrrobo/layouts
+    - policy:/policy
+    devices:
+    - nvidia.com/gpu=${MRROBO_GPU:?}
+volumes:
+  policy: {}

@@ -9,6 +9,13 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from mrrobo.harbor.hardware_collector import hardware_collector
+from mrrobo.harbor.isolation import (
+    camera_environment,
+    offline,
+    validate,
+    write_verifier,
+)
 from mrrobo.rigd.geometry import LIMITS, Layout
 from mrrobo.rigd.scene import TASKS
 
@@ -28,8 +35,9 @@ ENV ACCEPT_EULA=Y PRIVACY_CONSENT=Y OMNI_KIT_ACCEPT_EULA=YES
 
 """
 )
-RIG = """RUN if command -v uv >/dev/null; then uv pip install --python "$(command -v python)" pillow mcap pyroute2; else python -m pip install --no-cache-dir numpy pillow mcap pyroute2; fi
+RIG = """RUN if command -v uv >/dev/null; then uv pip install --python "$(command -v python)" pillow mcap; else python -m pip install --no-cache-dir numpy pillow mcap; fi
 COPY src /srv
+RUN mkdir -m 0700 /rig-export
 ENV PYTHONPATH=/srv
 WORKDIR /srv
 ENTRYPOINT []
@@ -98,7 +106,8 @@ def generate(path, variant, task="touch", *, url=None, instruction=None, cpu_onl
         raise ValueError("CPU-only is for rig-fake")
     if variant not in ("rig-sim", "rig-real", "rig-direct", "rig-fake") or task not in TASKS:
         raise ValueError("unknown rig or task")
-    if real:
+    # Legacy hardware URLs are validated but never placed on the agent network.
+    if real and url:
         parsed = urlsplit(url or "")
         if (
             parsed.scheme != "http"
@@ -122,51 +131,44 @@ def generate(path, variant, task="touch", *, url=None, instruction=None, cpu_onl
     (path / "instruction.md").write_text(
         (instruction or TASKS[task]) + "\n\nRead /workspace/AGENTS.md for device details.\n"
     )
-    verifier = (TEMPLATES / "verify.sh").read_text().replace("__RIG_URL__", repr(url))
-    (path / "tests/test.sh").write_text(verifier)
-    # Harbor 0.30 assumes a separate verifier image already contains its tests.
-    (path / "tests/Dockerfile").write_text(
-        "FROM python:3.12-slim-bookworm\nCOPY test.sh /tests/test.sh\nRUN chmod +x /tests/test.sh\n"
-    )
+    verifier = (TEMPLATES / "verify.sh").read_text().replace("__RIG_BACKEND__", repr(variant[4:]))
+    verifier = verifier.replace("__RIG_TASK__", repr(droid_scene.task_name if droid_scene else task))
+    write_verifier(path / "tests", verifier)
     if task == "touch" and variant == "rig-fake":
         (path / "solution").mkdir(exist_ok=True)
         shutil.copyfile(TEMPLATES / "touch.sh", path / "solution/solve.sh")
-    policy = f'network_mode = "allowlist"\nallowed_hosts = ["{parsed.hostname}"]' if real else ""
-    health_url = url or "http://127.0.0.1:7400"
-    collect = (
-        ""
-        if real
-        else """
-[[verifier.collect]]
-service = "rig"
-command = "python -m mrrobo.rigd collect"
-timeout_sec = 90
-
-[[artifacts]]
-service = "rig"
-source = "/rig-export"
-"""
-    )
+    video = "none" if cpu_only else "streams" if mjpeg_devices else "native"
+    health = f"python3 -I -S /opt/preflight.py {variant} {video}"
+    collect = "python -I -S /srv/collect.py" if real else "python -m mrrobo.rigd collect"
+    task_label = f'rig_task = "{task}"\n' if real else ""
     (path / "task.toml").write_text(f'''schema_version = "1.4"
 [metadata]
 category = "robotics"
 tags = ["rebot", "{variant}"]
-[agent]
+{task_label}[agent]
 timeout_sec = 3600.0
 [environment]
 build_timeout_sec = 3600.0
 gpus = 0
 [environment.healthcheck]
-command = """test -e /sys/class/net/can0 && test -e /sys/class/net/can1 && python3 -c 'import urllib.request; urllib.request.urlopen(\"{health_url}/health\", timeout=3)'"""
-retries = 120
+command = """{health}"""
+retries = {180 if isaac else 120}
 interval_sec = 2
 [verifier]
 environment_mode = "separate"
 timeout_sec = 420.0
 [verifier.environment]
-{policy}
-{collect}''')
-    safety = url or "http://rig:7400"
+gpus = 0
+[[verifier.collect]]
+service = "rig"
+command = "{collect}"
+timeout_sec = {390 if real else 90}
+
+[[artifacts]]
+service = "rig"
+source = "/rig-export"
+''')
+    safety = "" if real else " See http://127.0.0.1:7400/safety for events."
     cameras = (
         "No cameras in this CPU smoke test."
         if cpu_only
@@ -179,7 +181,7 @@ timeout_sec = 420.0
     protection = (
         "Direct supervised operation. Only scan, MIT, enable and stop pass. No watchdog, soft limits, or collision guards. Never stop an unsupported arm."
         if direct
-        else f"Zeroing, ID changes, flash and mode changes are locked. Avoid disabling away from rest. A 100 ms silence triggers holds. See {safety}/safety for events."
+        else f"Zeroing, ID changes, flash and mode changes are locked. Avoid disabling away from rest. A 100 ms silence triggers holds.{safety}"
     )
     if mjpeg_devices:
         cameras = (
@@ -203,25 +205,38 @@ The table is z={table_z} with +x forward, +y left and +z up.
         if cpu_only
         else ASSETS + (TEMPLATES / "main.Dockerfile").read_text()
     )
-    (env / "Dockerfile").write_text(dockerfile)
-    main = {"cap_drop": ["NET_ADMIN", "NET_RAW"]}
+    (env / "Dockerfile").write_text(dockerfile + "COPY preflight.py /opt/preflight.py\n")
+    shutil.copyfile(HERE / "preflight.py", env / "preflight.py")
+    (env / ".dockerignore").write_text("rig/\nbus/\n")
+    main = offline()
     if not cpu_only:
         shutil.copyfile(TEMPLATES / "ready.sh", env / "ready.sh")
         if mjpeg_devices:
             main["volumes"] = ["cameras:/cameras:ro"]
         else:
             main["devices"] = [f"{dev}:/dev/video{2 * i}:rw" for i, dev in enumerate(DEVICES)]
-        main["environment"] = {
-            key: "${" + key + ":-}" for k in ("ID", "PATH") for key in (f"RIG_{k}_{i}" for i in (0, 2, 4))
-        }
+        main["environment"] = camera_environment()
     if mjpeg_devices:
         main["environment"]["RIG_MJPEG_DEVICES"] = "1"
     services = {"main": main}
     if real:
-        main["extra_hosts"] = [f"rig:{parsed.hostname}"]
-        main["labels"] = {"mrrobo.trial": "${RIG_TRIAL:?}"}
+        services["rig"] = hardware_collector(env / "rig")
     else:
-        main.update(network_mode="service:rig", depends_on=["rig"])
+        main.update(network_mode="service:bus", depends_on=["bus", "rig"])
+        bus = env / "bus"
+        bus.mkdir(exist_ok=True)
+        shutil.copyfile(HERE.parent / "rigd/bus.py", bus / "bus.py")
+        (bus / "Dockerfile").write_text(
+            "FROM python:3.12-slim-bookworm\nRUN python -m pip install --no-cache-dir pyroute2==0.9.8\n"
+            "COPY bus.py /srv/bus.py\n"
+        )
+        services["bus"] = {
+            **offline(),
+            "build": {"context": "${CONTEXT_DIR}/bus"},
+            "cap_add": ["NET_ADMIN"],
+            "command": ["python", "-I", "/srv/bus.py", "provide"],
+            "volumes": ["bus:/bus"],
+        }
         root = env / "rig"
         src = root / "src" / "mrrobo"
         src.mkdir(parents=True, exist_ok=True)
@@ -237,36 +252,36 @@ The table is z={table_z} with +x forward, +y left and +z up.
             + ("" if cpu_only else "RUN apt-get update && apt-get install -y v4l-utils\n")
             + RIG
         )
-        scene_arg = "--droid-scene /srv/scene.json" if droid_scene is not None else f"--task {task}"
-        command = f"exec python -m mrrobo.rigd serve --create-vcan --host 0.0.0.0 --backend {variant[4:]} {scene_arg} --log /episodes --seed ${{RIG_SEED:-0}}"
+        launcher = ["isaaclab.sh", "-p"] if isaac else ["python"]
+        command = [
+            *launcher, "-m", "mrrobo.rigd", "serve", "--isolated-bus", "--host", "127.0.0.1",
+            "--backend", variant[4:],
+        ]
+        command.extend(["--droid-scene", "/srv/scene.json"] if droid_scene is not None else ["--task", task])
+        command.extend(["--log", "/episodes", "--seed", "${RIG_SEED:-0}"])
         if wall_limit is not None:
-            command += f" --wall-limit {wall_limit}"
+            command.extend(["--wall-limit", str(wall_limit)])
         if mjpeg_devices:
-            command += " --camera-dir /cameras --mjpeg-devices"
+            command.extend(["--camera-dir", "/cameras", "--mjpeg-devices"])
         elif not cpu_only:
-            command += " --outputs /dev/rigcam0 /dev/rigcam1 /dev/rigcam2"
+            command.extend(["--outputs", "/dev/rigcam0", "/dev/rigcam1", "/dev/rigcam2"])
         rig = {
             "build": {"context": "${CONTEXT_DIR}/rig"},
-            "cap_add": ["NET_ADMIN"],
-            "command": ["sh", "-ec", command],
-            "volumes": ["${RIG_LOG:?}:/episodes"],
+            **offline(),
+            "depends_on": ["bus"],
+            "command": command,
+            "volumes": ["${RIG_LOG:?}:/episodes", "bus:/bus:ro"],
             "environment": {
                 "RIG_ADMIN_TOKEN": "${RIG_ADMIN_TOKEN:?}",
                 "RIG_HMAC_KEY": "${RIG_HMAC_KEY:-}",
                 "HARBOR_VERSION": "${HARBOR_VERSION:?}",
-            },
-            "healthcheck": {
-                "test": ["CMD", "python", "-m", "mrrobo.rigd", "health"],
-                "interval": "3s",
-                "timeout": "10s",
-                "retries": 90,
             },
         }
         if mjpeg_devices:
             rig["volumes"].append("cameras:/cameras")
             rig["devices"] = []
         elif not cpu_only:
-            rig["devices"] = [f"{dev}:/dev/rigcam{i}" for i, dev in enumerate(DEVICES)]
+            rig["devices"] = [f"{dev}:/dev/rigcam{i}:rw" for i, dev in enumerate(DEVICES)]
         if isaac:
             if droid_scene is not None:
                 _droid_files(path, src, droid_scene, mjpeg_devices)
@@ -274,14 +289,21 @@ The table is z={table_z} with +x forward, +y left and +z up.
                 shutil.copyfile(HERE.parent / "rigd/rebot_b601_rs_bimanual.json", root / "layout.json")
                 with (root / "Dockerfile").open("a") as docker:
                     docker.write("COPY layout.json /srv/layout.json\n")
-                rig["command"][2] += " --config /srv/layout.json"
+                command.extend(["--config", "/srv/layout.json"])
             rig["devices"].append("nvidia.com/gpu=${MRROBO_GPU:?}")
             rig["shm_size"] = "16gb"
         services["rig"] = rig
+    if "devices" in main:
+        main["labels"] = {"mrrobo.trial": "${RIG_TRIAL:?}"}
+        if not real:
+            services["rig"]["labels"] = {"mrrobo.trial": "${RIG_TRIAL:?}"}
     compose = {"services": services}
-    if mjpeg_devices:
-        compose["volumes"] = {"cameras": {}}
+    if not real:
+        compose["volumes"] = {"bus": {}}
+        if mjpeg_devices:
+            compose["volumes"]["cameras"] = {}
     (env / "docker-compose.yaml").write_text(yaml.safe_dump(compose, sort_keys=False))
+    validate(path)
 
 
 def main():

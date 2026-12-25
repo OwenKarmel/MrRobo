@@ -50,6 +50,8 @@ class Frame(NamedTuple):
 
     @classmethod
     def unpack(cls, raw):
+        if len(raw) != CAN.size:
+            raise ValueError("expected a classic CAN frame")
         ident, size, data = CAN.unpack(raw)
         if ident >> 29 != 4 or size != 8:
             raise ValueError("expected extended 8-byte CAN data frame")

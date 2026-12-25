@@ -165,12 +165,24 @@ structure Deployment where
   environment : List Right
   separateVerifier : Bool
   transfers : Transfers
+  verifierReads : List (List String)
+  verifierWrites : List (List String)
   -- Effects from exact dispatch tables, conservatively assuming all
   -- credentials can be guessed. Distinct listeners have distinct grants.
   tools : List Right
   publicAPI : List Right
   operatorAPI : List Right
   collectorAPI : List Right
+
+-- Over-approximate the grader by including paths in inactive branches.
+-- The hardware verifier has a dormant read of the virtual rig log.
+def inputs (t : Transfers) : List (List String) :=
+  (t.evidenceVerifier ++ ["result.json"]) ::
+    (if t.producer = .rig then [t.evidenceVerifier ++ ["episode.jsonl"]] else [])
+
+def graderOK (d : Deployment) : Bool :=
+  decide (d.verifierReads = inputs d.transfers ∧
+    d.verifierWrites = [d.transfers.rewardDir ++ ["reward.json"]])
 
 def edges (fromRight : Right) (toRights : List Right) : List Rule :=
   toRights.map fun r => ⟨[fromRight], r⟩
@@ -204,6 +216,7 @@ def compile (d : Deployment) : List Rule :=
   edges .simulator [.evidence, .credentials, .operatorSocket, .privateData] ++
   edges .agentLogs [.agentArtifacts] ++
   (if d.transfers.trusted then [] else edges .agentArtifacts [.evidence]) ++
+  (if graderOK d then [] else edges .agentArtifacts [.unknown]) ++
   edges .verifier [.forgeReward] ++ edges .evidence [.forgeReward] ++
   [⟨[.policyWrite, .chat], .simulator⟩, ⟨[.cameraDirectoryWrite, .can], .simulator⟩]
 
@@ -215,7 +228,7 @@ def certificate : Profile → List Right
   | .rig => [.shell, .scratch, .agentLogs, .agentArtifacts, .rigNetwork, .tcp, .health, .safety, .camera, .can, .guardedMotor]
 
 def accepts (p : Profile) (d : Deployment) : Bool :=
-  checks p (compile d) (certificate p) && decide (d.transfers = standard p)
+  checks p (compile d) (certificate p) && (decide (d.transfers = standard p) && graderOK d)
 
 theorem deployment_safe {p d} (h : accepts p d = true) : Confined p (compile d) := by
   simp only [accepts, Bool.and_eq_true] at h
@@ -234,8 +247,35 @@ theorem artifact_separation {p d} (h : accepts p d = true)
     d.transfers.agentVerifier ++ guest ≠ d.transfers.evidenceVerifier ++ privateFile ∧
     d.transfers.agentVerifier ++ guest ≠ d.transfers.rewardDir ++ privateFile := by
   simp only [accepts, Bool.and_eq_true, decide_eq_true_eq] at h
-  rw [h.2]
+  rw [h.2.1]
   cases p <;> simp [standard]
+
+/-- Every file access extracted from the scorer has a protected address.
+    The only possible output is the verifier reward. -/
+theorem grader_paths {p d} (h : accepts p d = true) :
+    (∀ f ∈ d.verifierReads, ∃ suffix, f = d.transfers.evidenceVerifier ++ suffix) ∧
+    d.verifierWrites = [d.transfers.rewardDir ++ ["reward.json"]] := by
+  simp only [accepts, graderOK, Bool.and_eq_true, decide_eq_true_eq] at h
+  refine ⟨?_, h.2.2.2⟩
+  rw [h.2.2.1]
+  intro f member
+  rcases List.mem_cons.mp member with rfl | tail
+  · exact ⟨_, rfl⟩
+  · split at tail
+    · rw [List.mem_singleton] at tail
+      exact ⟨_, tail⟩
+    · contradiction
+
+theorem grader_separation {p d} (h : accepts p d = true) {f}
+    (access : f ∈ d.verifierReads ++ d.verifierWrites) (guest : List String) :
+    d.transfers.agentVerifier ++ guest ≠ f := by
+  obtain ⟨reads, writes⟩ := grader_paths h
+  rcases List.mem_append.mp access with input | output
+  · obtain ⟨suffix, rfl⟩ := reads _ input
+    exact (artifact_separation h guest suffix).2.2.2.2.2.1
+  · rw [writes, List.mem_singleton] at output
+    rw [output]
+    exact (artifact_separation h guest ["reward.json"]).2.2.2.2.2.2
 
 /- Collection may race a guest process. Model a file as an optional value,
    so writes include creation, replacement and deletion. Host and verifier

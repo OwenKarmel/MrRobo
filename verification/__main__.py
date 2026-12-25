@@ -72,6 +72,7 @@ def proof(deployments: Counter[Deployment]) -> str:
     code = (ROOT / "verification/Confinement.lean").read_text()
     code += "\nnamespace MrRobo\nset_option maxRecDepth 4096\n"
     code += "#print axioms no_escape\n#print axioms no_cross_trial\n#print axioms artifact_separation\n"
+    code += "#print axioms grader_paths\n#print axioms grader_separation\n"
     code += "#print axioms Collection.artifact_integrity\n"
     code += "#print axioms Lease.exclusive\n#print axioms Lease.fresh\n"
     for i, (d, count) in enumerate(deployments.items()):
@@ -107,6 +108,8 @@ example : ∃ xs, Trace (compile trial{i}) xs ∧ .{useful} ∈ xs :=
             (f"transfers := {{ trial{i}.transfers with producer := .agent }}", "forgeReward"),
             (f"transfers := {{ trial{i}.transfers with agentHost := trial{i}.transfers.evidenceHost }}", "forgeReward"),
             (f"transfers := {{ trial{i}.transfers with agentVerifier := trial{i}.transfers.rewardDir }}", "forgeReward"),
+            ('verifierReads := [["logs", "artifacts", "result.json"]]', "unknown"),
+            ('verifierWrites := [["logs", "artifacts", "reward.json"]]', "unknown"),
             ("devices := [.hostDevice]", "hostDevice"),
             ("environment := [.credentials]", "credentials"),
             *([("mounts := [⟨.policy, true⟩]", "simulator"), ("tools := [.judge]", "judge")]

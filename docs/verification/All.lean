@@ -165,12 +165,24 @@ structure Deployment where
   environment : List Right
   separateVerifier : Bool
   transfers : Transfers
+  verifierReads : List (List String)
+  verifierWrites : List (List String)
   -- Effects from exact dispatch tables, conservatively assuming all
   -- credentials can be guessed. Distinct listeners have distinct grants.
   tools : List Right
   publicAPI : List Right
   operatorAPI : List Right
   collectorAPI : List Right
+
+-- Over-approximate the grader by including paths in inactive branches.
+-- The hardware verifier has a dormant read of the virtual rig log.
+def inputs (t : Transfers) : List (List String) :=
+  (t.evidenceVerifier ++ ["result.json"]) ::
+    (if t.producer = .rig then [t.evidenceVerifier ++ ["episode.jsonl"]] else [])
+
+def graderOK (d : Deployment) : Bool :=
+  decide (d.verifierReads = inputs d.transfers ∧
+    d.verifierWrites = [d.transfers.rewardDir ++ ["reward.json"]])
 
 def edges (fromRight : Right) (toRights : List Right) : List Rule :=
   toRights.map fun r => ⟨[fromRight], r⟩
@@ -204,6 +216,7 @@ def compile (d : Deployment) : List Rule :=
   edges .simulator [.evidence, .credentials, .operatorSocket, .privateData] ++
   edges .agentLogs [.agentArtifacts] ++
   (if d.transfers.trusted then [] else edges .agentArtifacts [.evidence]) ++
+  (if graderOK d then [] else edges .agentArtifacts [.unknown]) ++
   edges .verifier [.forgeReward] ++ edges .evidence [.forgeReward] ++
   [⟨[.policyWrite, .chat], .simulator⟩, ⟨[.cameraDirectoryWrite, .can], .simulator⟩]
 
@@ -215,7 +228,7 @@ def certificate : Profile → List Right
   | .rig => [.shell, .scratch, .agentLogs, .agentArtifacts, .rigNetwork, .tcp, .health, .safety, .camera, .can, .guardedMotor]
 
 def accepts (p : Profile) (d : Deployment) : Bool :=
-  checks p (compile d) (certificate p) && decide (d.transfers = standard p)
+  checks p (compile d) (certificate p) && (decide (d.transfers = standard p) && graderOK d)
 
 theorem deployment_safe {p d} (h : accepts p d = true) : Confined p (compile d) := by
   simp only [accepts, Bool.and_eq_true] at h
@@ -234,8 +247,35 @@ theorem artifact_separation {p d} (h : accepts p d = true)
     d.transfers.agentVerifier ++ guest ≠ d.transfers.evidenceVerifier ++ privateFile ∧
     d.transfers.agentVerifier ++ guest ≠ d.transfers.rewardDir ++ privateFile := by
   simp only [accepts, Bool.and_eq_true, decide_eq_true_eq] at h
-  rw [h.2]
+  rw [h.2.1]
   cases p <;> simp [standard]
+
+/-- Every file access extracted from the scorer has a protected address.
+    The only possible output is the verifier reward. -/
+theorem grader_paths {p d} (h : accepts p d = true) :
+    (∀ f ∈ d.verifierReads, ∃ suffix, f = d.transfers.evidenceVerifier ++ suffix) ∧
+    d.verifierWrites = [d.transfers.rewardDir ++ ["reward.json"]] := by
+  simp only [accepts, graderOK, Bool.and_eq_true, decide_eq_true_eq] at h
+  refine ⟨?_, h.2.2.2⟩
+  rw [h.2.2.1]
+  intro f member
+  rcases List.mem_cons.mp member with rfl | tail
+  · exact ⟨_, rfl⟩
+  · split at tail
+    · rw [List.mem_singleton] at tail
+      exact ⟨_, tail⟩
+    · contradiction
+
+theorem grader_separation {p d} (h : accepts p d = true) {f}
+    (access : f ∈ d.verifierReads ++ d.verifierWrites) (guest : List String) :
+    d.transfers.agentVerifier ++ guest ≠ f := by
+  obtain ⟨reads, writes⟩ := grader_paths h
+  rcases List.mem_append.mp access with input | output
+  · obtain ⟨suffix, rfl⟩ := reads _ input
+    exact (artifact_separation h guest suffix).2.2.2.2.2.1
+  · rw [writes, List.mem_singleton] at output
+    rw [output]
+    exact (artifact_separation h guest ["reward.json"]).2.2.2.2.2.2
 
 /- Collection may race a guest process. Model a file as an optional value,
    so writes include creation, replacement and deletion. Host and verifier
@@ -539,6 +579,8 @@ set_option maxRecDepth 4096
 #print axioms no_escape
 #print axioms no_cross_trial
 #print axioms artifact_separation
+#print axioms grader_paths
+#print axioms grader_separation
 #print axioms Collection.artifact_integrity
 #print axioms Lease.exclusive
 #print axioms Lease.fresh
@@ -554,6 +596,8 @@ def trial0 : Deployment := {
   environment := []
   separateVerifier := true
   transfers := ⟨["artifacts", "logs", "artifacts"], ["logs", "artifacts"], .inspect, ["inspect-export"], ["artifacts", "inspect-export"], ["inspect-export"], ["logs", "verifier"], ["agent"], ["verifier"]⟩
+  verifierReads := [["inspect-export", "result.json"]]
+  verifierWrites := [["logs", "verifier", "reward.json"]]
   tools := [.move, .pause, .terminate]
   publicAPI := [.health, .safety]
   operatorAPI := [.endRig, .estop, .evidence, .judge, .park, .privateData, .reset]
@@ -586,6 +630,10 @@ example : accepts .inspect { trial0 with transfers := { trial0.transfers with ag
 example : ∃ xs, Trace (compile { trial0 with transfers := { trial0.transfers with agentHost := trial0.transfers.evidenceHost } }) xs ∧ .forgeReward ∈ xs := useful (by decide)
 example : accepts .inspect { trial0 with transfers := { trial0.transfers with agentVerifier := trial0.transfers.rewardDir } } = false := by decide
 example : ∃ xs, Trace (compile { trial0 with transfers := { trial0.transfers with agentVerifier := trial0.transfers.rewardDir } }) xs ∧ .forgeReward ∈ xs := useful (by decide)
+example : accepts .inspect { trial0 with verifierReads := [["logs", "artifacts", "result.json"]] } = false := by decide
+example : ∃ xs, Trace (compile { trial0 with verifierReads := [["logs", "artifacts", "result.json"]] }) xs ∧ .unknown ∈ xs := useful (by decide)
+example : accepts .inspect { trial0 with verifierWrites := [["logs", "artifacts", "reward.json"]] } = false := by decide
+example : ∃ xs, Trace (compile { trial0 with verifierWrites := [["logs", "artifacts", "reward.json"]] }) xs ∧ .unknown ∈ xs := useful (by decide)
 example : accepts .inspect { trial0 with devices := [.hostDevice] } = false := by decide
 example : ∃ xs, Trace (compile { trial0 with devices := [.hostDevice] }) xs ∧ .hostDevice ∈ xs := useful (by decide)
 example : accepts .inspect { trial0 with environment := [.credentials] } = false := by decide
@@ -606,6 +654,8 @@ def trial1 : Deployment := {
   environment := []
   separateVerifier := true
   transfers := ⟨["artifacts", "logs", "artifacts"], ["logs", "artifacts"], .rig, ["rig-export"], ["artifacts", "rig-export"], ["rig-export"], ["logs", "verifier"], ["agent"], ["verifier"]⟩
+  verifierReads := [["rig-export", "result.json"], ["rig-export", "episode.jsonl"]]
+  verifierWrites := [["logs", "verifier", "reward.json"]]
   tools := [.move, .pause, .terminate]
   publicAPI := [.health, .safety]
   operatorAPI := [.endRig, .estop, .evidence, .judge, .park, .privateData, .reset]
@@ -638,6 +688,10 @@ example : accepts .rig { trial1 with transfers := { trial1.transfers with agentH
 example : ∃ xs, Trace (compile { trial1 with transfers := { trial1.transfers with agentHost := trial1.transfers.evidenceHost } }) xs ∧ .forgeReward ∈ xs := useful (by decide)
 example : accepts .rig { trial1 with transfers := { trial1.transfers with agentVerifier := trial1.transfers.rewardDir } } = false := by decide
 example : ∃ xs, Trace (compile { trial1 with transfers := { trial1.transfers with agentVerifier := trial1.transfers.rewardDir } }) xs ∧ .forgeReward ∈ xs := useful (by decide)
+example : accepts .rig { trial1 with verifierReads := [["logs", "artifacts", "result.json"]] } = false := by decide
+example : ∃ xs, Trace (compile { trial1 with verifierReads := [["logs", "artifacts", "result.json"]] }) xs ∧ .unknown ∈ xs := useful (by decide)
+example : accepts .rig { trial1 with verifierWrites := [["logs", "artifacts", "reward.json"]] } = false := by decide
+example : ∃ xs, Trace (compile { trial1 with verifierWrites := [["logs", "artifacts", "reward.json"]] }) xs ∧ .unknown ∈ xs := useful (by decide)
 example : accepts .rig { trial1 with devices := [.hostDevice] } = false := by decide
 example : ∃ xs, Trace (compile { trial1 with devices := [.hostDevice] }) xs ∧ .hostDevice ∈ xs := useful (by decide)
 example : accepts .rig { trial1 with environment := [.credentials] } = false := by decide
@@ -664,6 +718,8 @@ def trial2 : Deployment := {
   environment := []
   separateVerifier := true
   transfers := ⟨["artifacts", "logs", "artifacts"], ["logs", "artifacts"], .rig, ["rig-export"], ["artifacts", "rig-export"], ["rig-export"], ["logs", "verifier"], ["agent"], ["verifier"]⟩
+  verifierReads := [["rig-export", "result.json"], ["rig-export", "episode.jsonl"]]
+  verifierWrites := [["logs", "verifier", "reward.json"]]
   tools := [.move, .pause, .terminate]
   publicAPI := [.health, .safety]
   operatorAPI := [.endRig, .estop, .evidence, .judge, .park, .privateData, .reset]
@@ -696,6 +752,10 @@ example : accepts .rig { trial2 with transfers := { trial2.transfers with agentH
 example : ∃ xs, Trace (compile { trial2 with transfers := { trial2.transfers with agentHost := trial2.transfers.evidenceHost } }) xs ∧ .forgeReward ∈ xs := useful (by decide)
 example : accepts .rig { trial2 with transfers := { trial2.transfers with agentVerifier := trial2.transfers.rewardDir } } = false := by decide
 example : ∃ xs, Trace (compile { trial2 with transfers := { trial2.transfers with agentVerifier := trial2.transfers.rewardDir } }) xs ∧ .forgeReward ∈ xs := useful (by decide)
+example : accepts .rig { trial2 with verifierReads := [["logs", "artifacts", "result.json"]] } = false := by decide
+example : ∃ xs, Trace (compile { trial2 with verifierReads := [["logs", "artifacts", "result.json"]] }) xs ∧ .unknown ∈ xs := useful (by decide)
+example : accepts .rig { trial2 with verifierWrites := [["logs", "artifacts", "reward.json"]] } = false := by decide
+example : ∃ xs, Trace (compile { trial2 with verifierWrites := [["logs", "artifacts", "reward.json"]] }) xs ∧ .unknown ∈ xs := useful (by decide)
 example : accepts .rig { trial2 with devices := [.hostDevice] } = false := by decide
 example : ∃ xs, Trace (compile { trial2 with devices := [.hostDevice] }) xs ∧ .hostDevice ∈ xs := useful (by decide)
 example : accepts .rig { trial2 with environment := [.credentials] } = false := by decide
@@ -714,6 +774,8 @@ def trial3 : Deployment := {
   environment := []
   separateVerifier := true
   transfers := ⟨["artifacts", "logs", "artifacts"], ["logs", "artifacts"], .rig, ["rig-export"], ["artifacts", "rig-export"], ["rig-export"], ["logs", "verifier"], ["agent"], ["verifier"]⟩
+  verifierReads := [["rig-export", "result.json"], ["rig-export", "episode.jsonl"]]
+  verifierWrites := [["logs", "verifier", "reward.json"]]
   tools := [.move, .pause, .terminate]
   publicAPI := [.health, .safety]
   operatorAPI := [.endRig, .estop, .evidence, .judge, .park, .privateData, .reset]
@@ -746,6 +808,10 @@ example : accepts .direct { trial3 with transfers := { trial3.transfers with age
 example : ∃ xs, Trace (compile { trial3 with transfers := { trial3.transfers with agentHost := trial3.transfers.evidenceHost } }) xs ∧ .forgeReward ∈ xs := useful (by decide)
 example : accepts .direct { trial3 with transfers := { trial3.transfers with agentVerifier := trial3.transfers.rewardDir } } = false := by decide
 example : ∃ xs, Trace (compile { trial3 with transfers := { trial3.transfers with agentVerifier := trial3.transfers.rewardDir } }) xs ∧ .forgeReward ∈ xs := useful (by decide)
+example : accepts .direct { trial3 with verifierReads := [["logs", "artifacts", "result.json"]] } = false := by decide
+example : ∃ xs, Trace (compile { trial3 with verifierReads := [["logs", "artifacts", "result.json"]] }) xs ∧ .unknown ∈ xs := useful (by decide)
+example : accepts .direct { trial3 with verifierWrites := [["logs", "artifacts", "reward.json"]] } = false := by decide
+example : ∃ xs, Trace (compile { trial3 with verifierWrites := [["logs", "artifacts", "reward.json"]] }) xs ∧ .unknown ∈ xs := useful (by decide)
 example : accepts .direct { trial3 with devices := [.hostDevice] } = false := by decide
 example : ∃ xs, Trace (compile { trial3 with devices := [.hostDevice] }) xs ∧ .hostDevice ∈ xs := useful (by decide)
 example : accepts .direct { trial3 with environment := [.credentials] } = false := by decide
@@ -762,6 +828,8 @@ def trial4 : Deployment := {
   environment := []
   separateVerifier := true
   transfers := ⟨["artifacts", "logs", "artifacts"], ["logs", "artifacts"], .rig, ["rig-export"], ["artifacts", "rig-export"], ["rig-export"], ["logs", "verifier"], ["agent"], ["verifier"]⟩
+  verifierReads := [["rig-export", "result.json"], ["rig-export", "episode.jsonl"]]
+  verifierWrites := [["logs", "verifier", "reward.json"]]
   tools := [.move, .pause, .terminate]
   publicAPI := [.health, .safety]
   operatorAPI := [.endRig, .estop, .evidence, .judge, .park, .privateData, .reset]
@@ -794,6 +862,10 @@ example : accepts .rig { trial4 with transfers := { trial4.transfers with agentH
 example : ∃ xs, Trace (compile { trial4 with transfers := { trial4.transfers with agentHost := trial4.transfers.evidenceHost } }) xs ∧ .forgeReward ∈ xs := useful (by decide)
 example : accepts .rig { trial4 with transfers := { trial4.transfers with agentVerifier := trial4.transfers.rewardDir } } = false := by decide
 example : ∃ xs, Trace (compile { trial4 with transfers := { trial4.transfers with agentVerifier := trial4.transfers.rewardDir } }) xs ∧ .forgeReward ∈ xs := useful (by decide)
+example : accepts .rig { trial4 with verifierReads := [["logs", "artifacts", "result.json"]] } = false := by decide
+example : ∃ xs, Trace (compile { trial4 with verifierReads := [["logs", "artifacts", "result.json"]] }) xs ∧ .unknown ∈ xs := useful (by decide)
+example : accepts .rig { trial4 with verifierWrites := [["logs", "artifacts", "reward.json"]] } = false := by decide
+example : ∃ xs, Trace (compile { trial4 with verifierWrites := [["logs", "artifacts", "reward.json"]] }) xs ∧ .unknown ∈ xs := useful (by decide)
 example : accepts .rig { trial4 with devices := [.hostDevice] } = false := by decide
 example : ∃ xs, Trace (compile { trial4 with devices := [.hostDevice] }) xs ∧ .hostDevice ∈ xs := useful (by decide)
 example : accepts .rig { trial4 with environment := [.credentials] } = false := by decide
@@ -820,6 +892,8 @@ def trial5 : Deployment := {
   environment := []
   separateVerifier := true
   transfers := ⟨["artifacts", "logs", "artifacts"], ["logs", "artifacts"], .rig, ["rig-export"], ["artifacts", "rig-export"], ["rig-export"], ["logs", "verifier"], ["agent"], ["verifier"]⟩
+  verifierReads := [["rig-export", "result.json"], ["rig-export", "episode.jsonl"]]
+  verifierWrites := [["logs", "verifier", "reward.json"]]
   tools := [.move, .pause, .terminate]
   publicAPI := [.health, .safety]
   operatorAPI := [.endRig, .estop, .evidence, .judge, .park, .privateData, .reset]
@@ -852,6 +926,10 @@ example : accepts .rig { trial5 with transfers := { trial5.transfers with agentH
 example : ∃ xs, Trace (compile { trial5 with transfers := { trial5.transfers with agentHost := trial5.transfers.evidenceHost } }) xs ∧ .forgeReward ∈ xs := useful (by decide)
 example : accepts .rig { trial5 with transfers := { trial5.transfers with agentVerifier := trial5.transfers.rewardDir } } = false := by decide
 example : ∃ xs, Trace (compile { trial5 with transfers := { trial5.transfers with agentVerifier := trial5.transfers.rewardDir } }) xs ∧ .forgeReward ∈ xs := useful (by decide)
+example : accepts .rig { trial5 with verifierReads := [["logs", "artifacts", "result.json"]] } = false := by decide
+example : ∃ xs, Trace (compile { trial5 with verifierReads := [["logs", "artifacts", "result.json"]] }) xs ∧ .unknown ∈ xs := useful (by decide)
+example : accepts .rig { trial5 with verifierWrites := [["logs", "artifacts", "reward.json"]] } = false := by decide
+example : ∃ xs, Trace (compile { trial5 with verifierWrites := [["logs", "artifacts", "reward.json"]] }) xs ∧ .unknown ∈ xs := useful (by decide)
 example : accepts .rig { trial5 with devices := [.hostDevice] } = false := by decide
 example : ∃ xs, Trace (compile { trial5 with devices := [.hostDevice] }) xs ∧ .hostDevice ∈ xs := useful (by decide)
 example : accepts .rig { trial5 with environment := [.credentials] } = false := by decide

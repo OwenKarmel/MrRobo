@@ -28,6 +28,7 @@ from mrrobo.harbor.recipes import verify_sources
 from mrrobo.rigd.access import ROUTES
 from mrrobo.train.inspect_policy import TOOLS
 from verification.inspect_confinement import verify_scene
+from verification.scorers import operations
 from verification.services import check_bus, check_services
 
 # Concrete substitutions for trusted parameters. The raw validator separately
@@ -111,6 +112,8 @@ class Deployment:
     environment: tuple[str, ...]
     separate: bool
     transfers: str
+    reads: tuple[tuple[str, ...], ...]
+    writes: tuple[tuple[str, ...], ...]
 
     def lean(self) -> str:
         # Never splice input from a task or model into Lean source. Every
@@ -127,6 +130,8 @@ class Deployment:
   environment := {_rights(self.environment)}
   separateVerifier := {_bool(self.separate)}
   transfers := {self.transfers}
+  verifierReads := {json.dumps(self.reads)}
+  verifierWrites := {json.dumps(self.writes)}
   tools := {_rights(tools)}
   publicAPI := {_rights(_api('tcp'))}
   operatorAPI := {_rights(_api('operator'))}
@@ -248,6 +253,7 @@ def extract(mode: str, task: Task, project: dict, grade: dict) -> Deployment:
         *_kernel(main), tuple(sorted(devices)), ("credentials",) if unrecognized else (),
         task.config.verifier.environment_mode == "separate",
         _transfers(task, role),
+        *operations(task.paths.tests_dir / "test.sh", role),
     )
 
 

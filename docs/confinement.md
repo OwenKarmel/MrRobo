@@ -168,6 +168,15 @@ image substitutions are confined to the smoke harness.
    Harbor also copies `/logs/agent` to and from the trial's `agent/` tree.
    The grading script uses only `/inspect-export` or `/rig-export`, runs
    under isolated Python and writes to `/logs/verifier`.
+   The [scorer extractor](../verification/scorers.py) recognizes the fixed
+   shell wrapper, imports and a small subset of Python with literal file
+   paths. It inspects all branches, including the simulation log read that
+   is inactive on hardware. It rejects unknown operations and computed
+   filenames. `grader_paths` and `grader_separation` check that the extracted
+   reads are under the worker evidence root, the only file written is
+   `/logs/verifier/reward.json` and no access matches any guest file. This
+   relies on the extractor and the ordinary behavior of the Python standard
+   library with decoded JSON values.
    `Collection.artifact_integrity` shows that erasing all guest file writes
    and deletions preserves the entire evidence and reward trees. It allows
    arbitrary interleaving with trusted collection, transfer and scoring
@@ -192,7 +201,8 @@ image substitutions are confined to the smoke harness.
    their forbidden permissions. These include routed networking, restored
    privileges, a reused volume, a host device, shared simulator networking,
    the private socket handoff, writable policy storage,
-   a public judging operation and overlapping reward paths. A separate
+   a public judging operation, overlapping reward paths and graders
+   redirected to the untrusted artifact bundle. A separate
    example shows why two distinct projects still need exclusive devices.
    None of these mutations is deployed.
 6. Z3 checks the [Inspect decision functions](inspect-confinement.md),

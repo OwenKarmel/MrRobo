@@ -176,6 +176,14 @@ image substitutions are confined to the smoke harness.
    `no_cross_trial` checks distinctness of the generated volume names and
    shows that no reachable resource is assigned to a second live instance
    given the `Fresh` allocation conditions.
+   For native cameras, `Lease.exclusive` proves that a live attachment
+   retains its marker through arbitrary launcher interleavings, even after
+   the launcher exits and another process acquires its lock. The model
+   treats reading an empty file and writing the claim as separate steps.
+   `Lease.fresh` supplies the camera part of `Fresh` from those histories.
+   [A process test](../tests/test_rig_launch.py) checks that losing the
+   kernel locks leaves all three markers and blocks a partially overlapping
+   assignment. It uses simulated device numbers.
 5. For each distinct configuration Lean proves an equality between the
    expected permissions and those reachable by **some** history. This covers
    useful motion as well as absence of video on the CPU profile and no access
@@ -237,7 +245,13 @@ producers claim empty trial volumes once and leave markers on shutdown.
   image or camera metadata.
 - For Rigd use [the trial wrapper](rigd.md#harbor). Assign exclusive camera
   and bus resources. The wrapper locks native camera triples by device
-  identity. All launchers must respect the same locks. A [V4L2
+  identity. All launchers must respect the same [advisory locks](https://man7.org/linux/man-pages/man2/flock.2.html)
+  and marker files on a trusted local filesystem. Assume a unique trial
+  label per project, stable device identities, faithful engine reporting
+  and no pending starts after teardown. A marker can be cleared only after
+  every associated container is gone. The proof covers launcher exits.
+  Reconcile containers and leases separately after host or storage failure.
+  A [V4L2
   node](https://docs.kernel.org/userspace-api/media/v4l/open.html) is a
   deliberate read/write device grant. Its driver, permitted controls and
   clearing of stale frames between trials are operator responsibilities.

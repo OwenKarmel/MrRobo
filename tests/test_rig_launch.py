@@ -1,6 +1,9 @@
 """The launcher tests use temporary files and simulated device identities only."""
 
+import fcntl
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -69,6 +72,35 @@ def test_interrupted_trial_quarantines_devices(lease):
         raise InterruptedError
     with pytest.raises(RuntimeError, match="uncleared"), launch.cameras(lease, direct=False):
         pytest.fail("the lease still needs operator review")
+
+
+def test_marker_outlives_launcher_process(lease):
+    # A real process exit drops its kernel locks without running any Python
+    # cleanup. There are no actual cameras or containers in this test.
+    child = """
+import os
+from pathlib import Path
+from mrrobo.harbor import rig_launch as launch
+
+launch._video = lambda path: (Path(path), os.makedev(81, int(path)))
+launch._loopback = lambda node: True
+with launch.cameras(dict(os.environ), direct=False):
+    os._exit(77)
+"""
+    result = subprocess.run([sys.executable, "-c", child], check=False, env={**os.environ, **lease}, timeout=15)
+    assert result.returncode == 77
+    files = list(Path(lease["RIG_CAMERA_LOCK_DIR"]).iterdir())
+    assert len(files) == 3
+    for file in files:
+        with file.open("r+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            assert lock.read().strip() == lease["RIG_TRIAL"]
+    other = dict(lease, RIG_TRIAL="trial-2", RIG_CAMERA_POOL="20,22,16")
+    with pytest.raises(RuntimeError, match="uncleared"), launch.cameras(other, direct=False):
+        pytest.fail("a single shared node should block the entire triple")
+    other["RIG_CAMERA_POOL"] = "20,22,24"
+    with launch.cameras(other, direct=False):
+        assert other["RIG_CAM_RIGHT"] == "/dev/video24"
 
 
 def test_failed_teardown_quarantines_devices(lease, monkeypatch):

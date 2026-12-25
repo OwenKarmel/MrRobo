@@ -434,4 +434,102 @@ example : ∃ a b : Instance, a.project ≠ b.project ∧ a.net ≠ b.net ∧
   · intro h
     exact h.devices 81 (by decide) (by decide)
 
+/- Project the launcher protocol onto one native camera. A launcher's
+   per-trial marker is identified by the project it represents. Reading
+   an empty file and writing the marker are separate steps. The holder
+   can disappear at any step, even with a live container. -/
+namespace Lease
+
+abbrev Project := List Char
+structure Slot where
+  holder : Option Project
+  checked : Option Project
+  marker : Option Project
+  live : Project → Prop
+
+inductive Reachable : Slot → Prop where
+  | init : Reachable ⟨none, none, none, fun _ => False⟩
+  | lock {s} (prev : Reachable s) (p : Project) (free : s.holder = none) :
+      Reachable { s with holder := some p, checked := none }
+  | readEmpty {s p} (prev : Reachable s) (held : s.holder = some p) (empty : s.marker = none) :
+      Reachable { s with checked := some p }
+  | write {s p} (prev : Reachable s) (held : s.holder = some p) (checked : s.checked = some p) :
+      Reachable { s with checked := none, marker := some p }
+  | launch {s p} (prev : Reachable s) (held : s.holder = some p) (marked : s.marker = some p) :
+      Reachable { s with live := fun q => q = p ∨ s.live q }
+  | stopped {s} (prev : Reachable s) (p : Project) :
+      Reachable { s with live := fun q => q ≠ p ∧ s.live q }
+  | clear {s p} (prev : Reachable s) (held : s.holder = some p)
+      (marked : s.marker = some p) (gone : ¬ s.live p) :
+      Reachable { s with marker := none }
+  | close {s} (prev : Reachable s) :
+      Reachable { s with holder := none, checked := none }
+
+theorem invariant {s} (r : Reachable s) :
+    (∀ p, s.live p → s.marker = some p) ∧
+    (∀ p, s.checked = some p → s.holder = some p ∧ s.marker = none) := by
+  induction r with
+  | init => simp
+  | lock _ _ _ ih => exact ⟨ih.1, by simp⟩
+  | readEmpty _ held empty ih => exact ⟨ih.1, by simp [held, empty]⟩
+  | write _ _ checked ih =>
+    refine ⟨?_, by simp⟩
+    intro p alive
+    have eq := ih.1 p alive
+    rw [(ih.2 _ checked).2] at eq
+    contradiction
+  | launch _ _ marked ih =>
+    refine ⟨?_, ih.2⟩
+    intro p alive
+    rcases alive with rfl | prior
+    · exact marked
+    · exact ih.1 p prior
+  | stopped _ _ ih => exact ⟨fun p h => ih.1 p h.2, ih.2⟩
+  | clear _ _ marked gone ih =>
+    constructor
+    · intro p alive
+      have eq := Option.some.inj (marked.symm.trans (ih.1 p alive))
+      exact (gone (eq.symm ▸ alive)).elim
+    · exact fun p h => ⟨(ih.2 p h).1, rfl⟩
+  | close _ ih => exact ⟨ih.1, by simp⟩
+
+-- Even with a new lock holder after a launcher crash, no successful
+-- empty check is pending and every live attachment has the same owner.
+theorem exclusive {s a} (r : Reachable s) (usingDevice : s.live a) (b : Project) :
+    s.checked ≠ some b ∧ (s.live b → a = b) := by
+  obtain ⟨live, checked⟩ := invariant r
+  have mark := live a usingDevice
+  constructor
+  · intro h
+    rw [(checked b h).2] at mark
+    contradiction
+  · exact fun other => Option.some.inj (mark.symm.trans (live b other))
+
+-- The protocol can reach a live orphan, even with another launcher
+-- holding the advisory lock. Exclusive use must rely on the marker.
+example (a b : Project) : ∃ s, Reachable s ∧ s.live a ∧ s.holder = some b := by
+  have locked := Reachable.lock .init a rfl
+  have wrote := Reachable.write (.readEmpty locked rfl rfl) rfl rfl
+  have live := Reachable.launch wrote rfl rfl
+  exact ⟨_, .lock (.close live) b rfl, .inl rfl, rfl⟩
+
+-- None denotes a device outside the native camera pool. The deployment
+-- operator must separately guarantee exclusivity of those devices.
+def Covers (pool : Nat → Option Slot) (i : Instance) : Prop :=
+  ∀ n ∈ i.leases, ∀ s, pool n = some s → s.live i.project
+
+theorem fresh {a b : Instance} {pool : Nat → Option Slot}
+    (projects : a.project ≠ b.project) (networks : a.net ≠ b.net)
+    (bundles : a.artifactTree ≠ b.artifactTree)
+    (runs : ∀ n s, pool n = some s → Reachable s)
+    (left : Covers pool a) (right : Covers pool b)
+    (other : ∀ n ∈ a.leases, pool n = none → n ∉ b.leases) : Fresh a b := by
+  refine ⟨projects, networks, bundles, ?_⟩
+  intro n ha hb
+  cases h : pool n with
+  | none => exact other n ha h hb
+  | some s => exact projects ((exclusive (runs n s h) (left n ha s h) _).2 (right n hb s h))
+
+end Lease
+
 end MrRobo

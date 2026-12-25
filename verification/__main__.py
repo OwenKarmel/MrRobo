@@ -73,6 +73,7 @@ def proof(deployments: Counter[Deployment]) -> str:
     code += "\nnamespace MrRobo\nset_option maxRecDepth 4096\n"
     code += "#print axioms no_escape\n#print axioms no_cross_trial\n#print axioms artifact_separation\n"
     code += "#print axioms Collection.artifact_integrity\n"
+    code += "#print axioms Lease.exclusive\n#print axioms Lease.fresh\n"
     for i, (d, count) in enumerate(deployments.items()):
         useful = {"inspect": "move", "rig": "guardedMotor", "direct": "uncheckedMotor"}[d.profile]
         if d.profile == "inspect":

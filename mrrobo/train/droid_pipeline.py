@@ -150,7 +150,10 @@ def sft(cfg: RunConfig, max_episodes: int | None = None, epochs: int | None = No
     out = cfg.run_dir / "sft"
     out.mkdir(parents=True, exist_ok=True)
     log = (out / "sft.jsonl").open("a")
-    trainer = make_trainer(cfg, learning_rate=cfg.sft.learning_rate, init_adapter=None)
+    trainer = make_trainer(cfg, learning_rate=cfg.sft.learning_rate, init_adapter=cfg.sft.init_adapter)
+    state = Path(cfg.sft.init_adapter or "") / "optimizer.pt"
+    if cfg.sft.init_adapter and state.exists():
+        trainer.load_optimizer(state)
     first = {"epoch": 0, "train_episodes": len(train), "val_episodes": len(val),
              "val_loss": trainer.sft_loss_mean(val) if val else None}
     log.write(json.dumps(first) + "\n")
@@ -166,7 +169,10 @@ def sft(cfg: RunConfig, max_episodes: int | None = None, epochs: int | None = No
         log.flush()
         logger.info("sft %s", row)
         trainer.save_adapter(out / f"adapter-epoch{epoch}")
-    return trainer.save_adapter(out / "adapter")
+    adapter = trainer.save_adapter(out / "adapter")
+    trainer.offload()
+    trainer.save_optimizer(adapter / "optimizer.pt")  # so further passes continue AdamW
+    return adapter
 
 
 def rates(cfg: RunConfig, adapter: str | None, label: str, tasks: list[str] | None = None,

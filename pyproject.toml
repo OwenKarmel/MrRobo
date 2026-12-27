@@ -13,14 +13,18 @@ dependencies = [
     "numpy",
     "pyyaml",
     "pillow",
+    "mcap>=1.2,<2",
+    "pyroute2>=0.8; sys_platform == 'linux'",
     "httpx",
 ]
 
 # Isaac Sim, Isaac Lab and Isaac Lab-Arena are dependencies of mrrobo.embodiments, but none of
 # them is on PyPI: they come from the mrrobo-worker image (Arena pinned to commit a72262a0f1, 0.3.0). mrrobo imports them lazily, so everything else
-# installs and tests without them. Harbor is a separate tool install: uv tool install harbor --with mrrobo.
+# installs and tests without them. Harbor is a separate tool install: uv tool install harbor==0.30.0 --with mrrobo.
 
 [project.optional-dependencies]
+verification = ["z3-solver>=4.13", "pytest", "harbor==0.30.0; python_version >= '3.12'"]
+rebot = ["opencv-python-headless>=4.8", "scipy"]
 # Policy proxy + local sampler (vLLM) + local trainer (PEFT), for the learner GPU.
 local = [
     "vllm==0.34.0",
@@ -32,23 +36,27 @@ local = [
 ]
 # Remote backend (policy_backend: tinker). Declared for the remote path; not implemented yet.
 tinker = ["tinker==0.41.0", "fastapi", "uvicorn", "transformers>=5.10", "jinja2"]
-dev = ["pytest", "scipy", "fastapi", "uvicorn", "jinja2", "transformers>=5.10", "torch", "torchvision"]
+dev = ["opencv-python-headless>=4.8", "pytest", "scipy", "fastapi", "uvicorn", "jinja2", "transformers>=5.10", "torch", "torchvision"]
 
 [project.scripts]
 mrrobo = "mrrobo.cli:main"
+rigd = "mrrobo.rigd.__main__:main"
 
 # inspect-robots discovers these without importing mrrobo first:
 #   inspect-robots run --task mrrobo -T task_dir=... --embodiment mrrobo_franka -E scene=...
 [project.entry-points."inspect_robots.embodiments"]
 mrrobo_franka = "mrrobo.embodiments.embodiment:franka_embodiment"
 mrrobo_ehsbench = "mrrobo.embodiments.ehsbench:ehsbench_embodiment"
+mrrobo_rebot = "mrrobo.rebot.inspect:rebot_embodiment"
 
 [project.entry-points."inspect_robots.tasks"]
 mrrobo = "mrrobo.tasks.inspect_task:mrrobo_task"
 
 [project.entry-points."inspect_robots.policies"]
+mrrobo_agent = "mrrobo.train.inspect_policy:agent_policy"
 mrrobo_oracle = "mrrobo.embodiments.oracle:oracle_policy"
 mrrobo_ehsbench_oracle = "mrrobo.embodiments.ehsbench_oracle:ehsbench_oracle_policy"
+mrrobo_rebot_oracle = "mrrobo.rebot.inspect:rebot_oracle"
 
 [build-system]
 requires = ["setuptools>=77"]
@@ -58,7 +66,9 @@ build-backend = "setuptools.build_meta"
 include = ["mrrobo*"]
 
 [tool.setuptools.package-data]
-"mrrobo.tasks" = ["templates/*", "templates/**/*"]
+"mrrobo.tasks" = ["robolab/*.yaml", "templates/*", "templates/**/*"]
+"mrrobo.harbor" = ["rig/*"]
+"mrrobo.rigd" = ["*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

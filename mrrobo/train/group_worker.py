@@ -34,7 +34,7 @@ def run_group(sim, jobs, proxy, log_root):
             result = {"status": "infra_error", "error": f"{type(exc).__name__}: {exc}"}
         finally:
             lane.close()
-        result.update(wall_s=time.perf_counter() - start, env_steps=lane._env_step)
+        result.update(wall_s=time.perf_counter() - start, env_steps=lane._trial.steps)
         return result
 
     results = rpc.run(len(jobs), episode, sim)

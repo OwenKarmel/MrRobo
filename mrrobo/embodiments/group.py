@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from mrrobo.embodiments import geometry as geo
+from mrrobo.embodiments.confinement import Trial
 from mrrobo.embodiments.embodiment import (
     LAYOUT_BLOCK,
     ROBOTIQ_CLOSED_RAD,
@@ -39,12 +40,13 @@ class Lane(ArenaEmbodiment):
         return self.rpc.call(self.index, "reset", (scene, seed))
 
     def step(self, action):
-        return self.rpc.call(self.index, "step", action.data)
+        return self.rpc.call(self.index, "step", action)
 
     def _read_cameras(self):
         return self.rpc.call(self.index, "image")
 
     def close(self):
+        self._trial = Trial(steps=self._trial.steps)
         # The group owns the shared environment and Kit.
         if getattr(self, "_state_log", None) is not None:
             self._state_log.close()
@@ -94,10 +96,7 @@ class Lane(ArenaEmbodiment):
     def _success(self, terminated):
         return bool(terminated and self.success)
 
-    def command(self, data, *, hold=False):
-        target = np.asarray(data, dtype=np.float64)
-        if not hold:
-            target = np.clip(target, self.spec.workspace_low, self.spec.workspace_high)
+    def command(self, target):
         self._gripper_closed = bool(target[4] >= 0.5)
         return native_action(
             self._amap,
@@ -108,13 +107,12 @@ class Lane(ArenaEmbodiment):
         )
 
     def begin(self, scene, seed, sequential):
-        self._env_step = 0
         self._start_state_log(seed)
         state = self._world_state()
         self._tracker.start(state)
         self._progress.any_order = not sequential
         self._progress.start(state)
-        return self._observation(scene.instruction)
+        return self._start_trial(scene.instruction)
 
 
 class GroupSim(ArenaEmbodiment):
@@ -238,6 +236,9 @@ class GroupSim(ArenaEmbodiment):
         prepare_rollouts(sim)
 
     def reset(self, requests):
+        for lane in self.lanes:
+            lane._trial = Trial()
+
         from isaac_sim_accelerator.rollout import same_joint_draw
 
         t = time.perf_counter()
@@ -291,11 +292,11 @@ class GroupSim(ArenaEmbodiment):
 
     def _settle_group(self, indices, first):
         lane = self.lanes[first]
-        hold = lane.command(lane._hold_action(), hold=True)
+        hold = lane.command(lane._hold_action())
         self.hold = np.tile(hold, (self._num_envs, 1))
         for i in indices:
             lane = self.lanes[i]
-            self.hold[i] = lane.command(lane._hold_action(), hold=True)
+            self.hold[i] = lane.command(lane._hold_action())
         action = self._torch.as_tensor(self.hold, device=self.device)
         names = [g.object for g in self.spec.goals] + list(self.spec.distractors)
         still = 0
@@ -313,8 +314,10 @@ class GroupSim(ArenaEmbodiment):
     def step(self, requests):
         self.frames = None
         actions = self.hold.copy()
-        for i, data in requests.items():
-            actions[i] = self.lanes[i].command(data)
+        for i, action in requests.items():
+            lane = self.lanes[i]
+            target = lane._begin_step(action, lane.spec.workspace_low, lane.spec.workspace_high)
+            actions[i] = lane.command(target)
         t = time.perf_counter()
         _, _, term, trunc, _ = self._env.step(self._torch.as_tensor(actions, device=self.device))
         ended, timeout = geo.to_np(term).astype(bool), geo.to_np(trunc).astype(bool)
@@ -326,7 +329,7 @@ class GroupSim(ArenaEmbodiment):
         for i in requests:
             lane = self.lanes[i]
             lane.success = bool(ended[i] and success[i])
-            replies[i] = lane._step_result(ended[i], timeout[i])
+            replies[i] = lane._step_result(requests[i], ended[i], timeout[i])
         self.state_s += time.perf_counter() - t
         self.steps += 1
         self.useful += len(requests)

@@ -1,0 +1,7 @@
+services:
+  main:
+    cap_drop:
+    - ALL
+    network_mode: none
+    security_opt:
+    - no-new-privileges:true

@@ -106,7 +106,7 @@ class Reference(ArenaEmbodiment):
 
     def _read_cameras(self):
         images = super()._read_cameras()
-        self.frames[self._env_step] = {k: v[None] for k, v in images.items()}
+        self.frames[self._trial.steps] = {k: v[None] for k, v in images.items()}
         return images
 
 
@@ -326,6 +326,8 @@ def save_latency(out, task, times, elapsed):
 
 
 def replay(sim, spec, path, out, profile, tail, substeps=False, *, step_latency=False):
+    from inspect_robots import Action
+
     trace = np.load(path, allow_pickle=False)
     seed, trial = int(trace["seed"]), int(trace["trial_seed"])
     scene = build_task(spec, [seed]).scenes[0]
@@ -343,6 +345,7 @@ def replay(sim, spec, path, out, profile, tail, substeps=False, *, step_latency=
         # Report the exact terminal step even if success occurs during this extension.
         actions = np.concatenate((actions, np.repeat(actions[-1:], tail, axis=0)))
     active = set(range(width))
+    results = [None] * width
     times = []
     t = time.perf_counter()
     profiling = False
@@ -356,16 +359,18 @@ def replay(sim, spec, path, out, profile, tail, substeps=False, *, step_latency=
         if step in steps:
             sim.image(0)
             frames[step] = sim.frames
-        # Replay in all lanes. Only compare up to each lane's first terminal step.
+        # Keep each finished lane's last grade in the fixed-width trace.
         with sample_substeps(sim, substeps) as extra:
-            batch = dict.fromkeys(range(width), action)
+            batch = dict.fromkeys(active, Action(data=action))
             if step_latency:
                 begin = time.perf_counter_ns()
-            results = sim.step(batch)
+            replies = sim.step(batch)
             if step_latency:
                 times.append((time.perf_counter_ns() - begin) / 1e6)
-        samples.append({**state(sim, list(results.values())), **extra})
-        active.difference_update(i for i, r in results.items() if r.terminated or r.truncated)
+        for i, result in replies.items():
+            results[i] = result
+        samples.append({**state(sim, results), **extra})
+        active.difference_update(i for i, r in replies.items() if r.terminated or r.truncated)
         if not active:
             break
     if profiling:

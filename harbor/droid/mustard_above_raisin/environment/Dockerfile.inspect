@@ -1,0 +1,6 @@
+FROM localhost/mrrobo-worker:latest
+COPY scene.json /task/environment/scene.json
+RUN mkdir -m 0700 /inspect-export
+ENV MRROBO_TASK_DIR=/task ACCEPT_EULA=Y PRIVACY_CONSENT=Y OMNI_KIT_ACCEPT_EULA=YES
+ENTRYPOINT []
+WORKDIR /task

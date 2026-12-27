@@ -22,7 +22,7 @@ def test_latency_only_counts_steps_through_terminal_action(monkeypatch, tmp_path
     calls = []
 
     def step(batch):
-        calls.append(batch[0])
+        calls.append(batch[0].data)
         return {0: SimpleNamespace(terminated=len(calls) == 2, truncated=False)}
 
     sim = SimpleNamespace(

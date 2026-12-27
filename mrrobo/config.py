@@ -264,6 +264,9 @@ class SFTConfig:
     """Share of demonstration episodes held out for the validation loss."""
     manifests: tuple[str, ...] = ()
     """Demonstration manifests to train on; empty: the run's own ``demos/manifest.jsonl``."""
+    init_adapter: str | None = None
+    """Continue from this adapter (more passes) instead of a fresh LoRA. The same seed and manifests
+    give the same validation split. Its ``optimizer.pt``, when there is one beside it, is loaded too."""
 
 
 @dataclass(frozen=True)
@@ -288,7 +291,8 @@ class WorkersConfig:
     per_gpu: dict[int, int] = field(default_factory=lambda: {0: 3, 1: 2})
     learner_gpu: int = 1
     """GPU that hosts vLLM during rollouts and the trainer between them."""
-    worker_python: str = "/data/owen/IsaacLab-Arena/.venv/bin/python"
+    worker_python: str | None = None
+    """Simulator workers' Python; None: ``mrrobo.paths.arena_python()``, Arena's venv under the root."""
     worker_image_digest: str | None = None
     episode_timeout_s: float = 900.0
     gradient_gpu: int | None = None

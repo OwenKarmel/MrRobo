@@ -46,7 +46,7 @@ class Record:
 
     def step(self, requests):
         for i, action in requests.items():
-            self.actions[i].append(np.array(action, copy=True))
+            self.actions[i].append(np.array(action.data, copy=True))
         with sample_substeps(self, self.substeps) as extra:
             results = super().step(requests)
         self.record(results, extra)
@@ -112,9 +112,7 @@ def replay(sim, jobs, replies, out):
     factory = worker.make_agent
     calls = defaultdict(int)
 
-    def agent(proxy, key, params, spec):
-        policy = factory(proxy, key, params, spec)
-
+    def agent(proxy, key, params, spec, *, transport=None):
         def respond(request):
             i = calls[key]
             calls[key] += 1
@@ -122,9 +120,7 @@ def replay(sim, jobs, replies, out):
                 raise RuntimeError(f"Exhausted the recorded replies for {key}")
             return httpx.Response(200, json=replies[key][i])
 
-        client = getattr(policy._client, "inner", policy._client)
-        client._http._transport = httpx.MockTransport(respond)
-        return policy
+        return factory(proxy, key, params, spec, transport=httpx.MockTransport(respond))
 
     start = time.monotonic()
     with patch.object(worker, "make_agent", agent):

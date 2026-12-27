@@ -1,0 +1,57 @@
+# After RoboLab's FruitsMovingOrangeOrLimeTask, orange only, which Arena has not ported. Same format as Arena's robolab/tasks/*.yaml;
+# external_yaml is relative to that directory.
+env_name: orange_in_wooden_bowl
+external_yaml:
+- ../robolab_defaults.yaml
+embodiment:
+  id: droid
+  registry_name: droid_abs_joint_pos
+  params: {}
+background:
+  id: table_oak_robolab
+  registry_name: table_oak_robolab
+  params: {}
+objects:
+- id: orange
+  registry_name: orange_01_fruits_veggies_robolab
+  params: {}
+- id: wooden_bowl
+  registry_name: wooden_bowl_hot3d_robolab
+  params: {}
+- id: lime
+  registry_name: lime01_fruits_veggies_robolab
+  params: {}
+- id: pomegranate
+  registry_name: pomegranate01_fruits_veggies_robolab
+  params: {}
+relations:
+- kind: is_anchor
+  subject: table_oak_robolab
+  reference: null
+  params: {}
+- kind: 'on'
+  subject: orange
+  reference: table_oak_robolab
+  params: {}
+- kind: 'on'
+  subject: wooden_bowl
+  reference: table_oak_robolab
+  params: {}
+- kind: 'on'
+  subject: lime
+  reference: table_oak_robolab
+  params: {}
+- kind: 'on'
+  subject: pomegranate
+  reference: table_oak_robolab
+  params: {}
+task:
+  composition: atomic
+  description: Put the orange in the wooden bowl
+  subtasks:
+  - kind: PickAndPlaceTask
+    params:
+      pick_up_object: orange
+      destination_location: wooden_bowl
+      background_scene: table_oak_robolab
+      episode_length_s: 60.0

@@ -1,0 +1,57 @@
+# After RoboLab's FruitsOnionToPlateTask, which Arena has not ported. Same format as Arena's robolab/tasks/*.yaml;
+# external_yaml is relative to that directory.
+env_name: onion_on_plate
+external_yaml:
+- ../robolab_defaults.yaml
+embodiment:
+  id: droid
+  registry_name: droid_abs_joint_pos
+  params: {}
+background:
+  id: table_oak_robolab
+  registry_name: table_oak_robolab
+  params: {}
+objects:
+- id: red_onion
+  registry_name: red_onion_fruits_veggies_robolab
+  params: {}
+- id: plate
+  registry_name: plate_large_vomp_robolab
+  params: {}
+- id: lemon
+  registry_name: lemon_01_fruits_veggies_robolab
+  params: {}
+- id: avocado
+  registry_name: avocado01_fruits_veggies_robolab
+  params: {}
+relations:
+- kind: is_anchor
+  subject: table_oak_robolab
+  reference: null
+  params: {}
+- kind: 'on'
+  subject: red_onion
+  reference: table_oak_robolab
+  params: {}
+- kind: 'on'
+  subject: plate
+  reference: table_oak_robolab
+  params: {}
+- kind: 'on'
+  subject: lemon
+  reference: table_oak_robolab
+  params: {}
+- kind: 'on'
+  subject: avocado
+  reference: table_oak_robolab
+  params: {}
+task:
+  composition: atomic
+  description: Put the onion on the plate
+  subtasks:
+  - kind: PickAndPlaceTask
+    params:
+      pick_up_object: red_onion
+      destination_location: plate
+      background_scene: table_oak_robolab
+      episode_length_s: 60.0

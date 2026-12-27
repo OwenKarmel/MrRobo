@@ -247,7 +247,12 @@ def body_grip(ik, arm: str, vessel: str, origin, scene: Scene, grips, extra_reac
         if scene.hits(pos, rot, g.body_radius + 0.0008):
             continue
         q = _reach(ik, pos, rot, seed_q)
-        if q is None or _reach(ik, pos - rot[:, 0] * APPROACH, rot, q, retry=False) is None:
+        # A grasp must be reachable at the object itself. Pushing the elbow
+        # clear of the wrist stop after choosing it can move the fingers
+        # several centimetres off target. Try the next yaw or tilt instead.
+        if q is None or q[2] < robot.minimum_elbow(q[3], q[4]):
+            continue
+        if _reach(ik, pos - rot[:, 0] * APPROACH, rot, q, retry=False) is None:
             continue
         if any(_reach(ik, pos + np.asarray(d), rot, q, retry=False) is None for d in extra_reach):
             continue

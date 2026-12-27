@@ -225,6 +225,8 @@ class EHSBenchEmbodiment:
             ),
             environment_id=f"ehsbench:{self.task_id}",
         )
+        self._scores = None
+        self._app = None
         self._env: Any | None = env
         self._owns_env = env is None
         self._ik: ArmIKLayer | None = None
@@ -235,13 +237,28 @@ class EHSBenchEmbodiment:
 
     # ------------------------------------------------------------------ bring-up
 
+    def set_scene(self, spec: SceneSpec) -> None:
+        if spec.arena_env != self.spec.arena_env:
+            raise ValueError("Create a new EHSBench embodiment when the task changes")
+        self.spec = spec
+
+    def release_scene(self):
+        """Keep the worker's Isaac app alive across task changes."""
+        if self._env is not None and self._owns_env:
+            self._app = self._env.app
+            if self._env.realtime is not None:
+                self._env.realtime.close()
+            self._env.env.close()
+            self._env = self._ik = None
+        return self._app
+
     def _ensure_env(self) -> Any:
         from ehsbench import rig
 
         if self._env is None:
             from ehsbench.arena.env import EHSBenchEnv
 
-            self._env = EHSBenchEnv(self.task_id, headless=self.headless, cameras=self.cameras, device=self.device)
+            self._env = EHSBenchEnv(self.task_id, headless=self.headless, cameras=self.cameras, device=self.device, app=self._app)
         if self._ik is None:
             self._ik = ArmIKLayer(self._env.ik, {arm: np.asarray(rig.HOME_Q[arm]) for arm in ARMS})
         return self._env
@@ -343,7 +360,10 @@ class EHSBenchEmbodiment:
     def reset(self, scene: Any, *, seed: int | None = None) -> Any:
         env = self._ensure_env()
         seed = int((getattr(scene, "metadata", None) or {}).get("seed", 0 if seed is None else seed))
+        from ehsbench.scoring import ScoreReader
+
         state = env.reset(seed)
+        self._scores = ScoreReader(env, state)
         logger.info("[ehsbench] %s seed %d: layout %s", self.task_id, seed, env.layout.to_json())
         return self.begin_episode(state, getattr(scene, "instruction", None))
 
@@ -352,12 +372,17 @@ class EHSBenchEmbodiment:
 
         env = self._ensure_env()
         result = env.step(self.joint_action(action.data))
+        reward = self._scores.read(result)
+        score = self._scores.score
+        progress = score.progress
+        flags = {key: value >= 1. for key, value in progress.items()}
         return StepResult(
-            observation=self.observe(result.state),
+            observation=self.observe(result.state), reward=reward,
             terminated=bool(result.success),
             termination_reason="success" if result.success else None,
             truncated=bool(result.truncated) and not result.success,
-            info={"success": bool(result.success), "subtasks": {}, "ik_failed": dict(self._ik.failed)},
+            info={"success": score.success, "subtasks": flags, "progress": progress,
+                  "ehsbench": score.as_dict(), "ik_failed": dict(self._ik.failed)},
         )
 
     def close(self) -> None:

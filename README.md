@@ -12,7 +12,26 @@ installed.
 Partially implemented: native RoboLab DROID task catalog, 19 DROID tasks for LLM agents in Harbor,
 and SFT + GRPO training of a Qwen3.5-4B agent on them.
 
-To be implemented: custom tasks (EHSBench).
+The EHSBench embodiment supports lift, pick-and-place and cap opening with tubes and bottles.
+
+## EHSBench rewards
+
+For scenes with an `ehsbench:` environment, the worker selects the EHSBench embodiment.
+EHSBench owns the scoring rules in `ehsbench/scoring.py`. Its README documents the weights
+and thresholds. The adapter exposes the change in score as the step reward and the full
+snapshot in `StepResult.info["ehsbench"]`. A stationary pose can retain credit without
+earning it again. Use the final snapshot, since progress can decrease.
+
+Inspect records `lb_ehsbench_score` (total), `lb_ehsbench_partial` (component sum),
+`lb_success` and normalized `lb_<component>` values. Worker outcomes preserve
+`ehsbench_score`, `ehsbench_partial` and `ehsbench_progress`. Partial credit reaches
+0.50. Success replaces it with 1.00.
+
+Both `partial` and `closer` use this stock total as their base. To train on the exact total,
+set `reward.malformed_penalty` to zero. MrRobo can still apply a malformed-call penalty,
+use binary success or use partial credit as a success tiebreaker. These choices affect
+training reward only. Harbor reports binary success as its headline and the stock total
+under `partial`. DROID keeps its own reward definitions below.
 
 ## When to use Harbor
 
@@ -125,7 +144,7 @@ A seed fixes the object layout. Layouts are solved 25 seeds at a time and saved,
 `mrrobo.train.droid_pipeline`: the scripted oracle demonstrates through the agent's own tool calls
 (`mrrobo.train.teacher`), SFT warm-starts the model, and GRPO continues from there.
 
-GRPO has used three rewards (`mrrobo.reward`). All give 1 for a success, minus a penalty per malformed
+DROID GRPO has used three rewards (`mrrobo.reward`). All give 1 for a success, minus a penalty per malformed
 tool call; they differ in what an unsolved attempt earns:
 
 | | `reward.mode` | unsolved attempt | cap | malformed call |

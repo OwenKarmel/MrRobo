@@ -873,11 +873,16 @@ class ArenaEmbodiment:
         assert "success" in manager.active_terms, f"no 'success' term in {manager.active_terms}"
         return bool(geo.to_np(manager.get_term("success")).reshape(-1)[0])
 
-    def close(self) -> None:
-        global _ACTIVE_APP
+    def release_scene(self):
+        """Close the Arena scene without terminating the worker's Isaac app."""
         if self._env is not None:
             self._env.close()
             self._env = None
+        return _ACTIVE_APP
+
+    def close(self) -> None:
+        global _ACTIVE_APP
+        self.release_scene()
         if _ACTIVE_APP is not None:
             _ACTIVE_APP.close()
             _ACTIVE_APP = None

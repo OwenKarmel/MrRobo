@@ -18,7 +18,7 @@ pytest.importorskip("inspect_robots")
 from scipy.spatial.transform import Rotation  # noqa: E402
 
 from ehsbench import geometry as geo  # noqa: E402
-from ehsbench import rig  # noqa: E402
+from ehsbench import rig, robot  # noqa: E402
 from ehsbench.tasks import TASKS, ArmState, BodyState, SceneState, sample_layout, success  # noqa: E402
 
 from mrrobo.embodiments import ehsbench_plan as P  # noqa: E402
@@ -50,7 +50,7 @@ class KinematicEnv:
         self.turned = 0.0
         self.t = 0.0
         self.q = {arm: np.asarray(rig.HOME_Q[arm], float) for arm in rig.ARMS}
-        self.grip = {arm: 0.05 for arm in rig.ARMS}
+        self.grip = {arm: robot.GRIPPER_CLOSED for arm in rig.ARMS}
         return self.state()
 
     def images(self, *_):
@@ -172,6 +172,18 @@ def test_oracle_succeeds_kinematically(task, seed):
     assert ok, (policy.phase, phases[-6:])
     assert steps * DT < TASKS[task].episode_length_s
     assert sum(embodiment._ik.failed.values()) == 0, embodiment._ik.failed
+
+
+@pytest.mark.parametrize("seed", (21, 61, 83))
+def test_close_tube_grasp_is_reachable_with_the_wrist_stop(seed):
+    layout = sample_layout("lift_tube", seed)
+    racks = [P.Rack(r.x, r.y, r.yaw) for r in layout.racks.values()]
+    inp = P.PlanInput(TASKS["lift_tube"], np.asarray(layout.vessel_pos), racks=racks)
+    iks = {arm: rig.arm_ik(arm) for arm in rig.ARMS}
+    grip = P.plan_lift(inp, iks).grip
+    q = grip.q
+    assert q[2] >= robot.minimum_elbow(q[3], q[4])
+    assert np.linalg.norm(iks[grip.arm].fk(q)[0] - grip.pos) < P.IK_TOL[0]
 
 
 @pytest.mark.parametrize("task", sorted(TASKS))

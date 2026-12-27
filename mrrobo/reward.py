@@ -1,4 +1,8 @@
-"""The one reward definition shared by training rollouts, dev/final eval and Harbor's tests/test.sh.
+"""Reward handling for training rollouts, evaluation and Harbor.
+
+EHSBench supplies its own cumulative score and component progress. Inspect reads the
+last snapshot and training can apply the configured policy penalties or reward mode.
+The subtask weights and progress formulas below apply to DROID.
 
 Scoring happens in two stages so every consumer sees the same numbers:
 
@@ -36,6 +40,7 @@ CLOSER_CREDIT = {"reach": 0.1, "nearby": 0.05, "grasp": 0.05, "lift": 0.1, "carr
 are the subtask flags; 0.5 in all, below a success."""
 PROGRESS = ("reach", "carry")
 
+SCORE_EHS = "lb_ehsbench_score"
 SCORE_SUCCESS = "lb_success"
 SCORE_CHUNKS = "lb_model_chunks"
 _SCORE_SUBTASK = {name: f"lb_{name}" for name in (*SUBTASKS, *PROGRESS)}
@@ -67,12 +72,20 @@ class EpisodeOutcome:
     carry: float = 0.0
     """How close the lifted object was to its destination when it was let go, 0-1."""
 
+    ehsbench_score: float | None = None
+    ehsbench_progress: dict[str, float] | None = None
+    ehsbench_partial: float | None = None
+
     @property
     def closer_score(self) -> float:
+        if self.ehsbench_score is not None:
+            return self.ehsbench_score
         return 1.0 if self.success else sum(w * float(getattr(self, k)) for k, w in CLOSER_CREDIT.items())
 
     @property
     def partial_score(self) -> float:
+        if self.ehsbench_score is not None:
+            return self.ehsbench_score
         if self.success:
             return 1.0
         return min(PARTIAL_CAP, sum(PARTIAL_CREDIT[s] for s in SUBTASKS if getattr(self, s)))
@@ -87,7 +100,8 @@ class EpisodeOutcome:
         return cls(**data)
 
     def to_json(self) -> dict[str, Any]:
-        return {**asdict(self), "partial_score": self.partial_score, "closer_score": round(self.closer_score, 4)}
+        closer = self.ehsbench_score if self.ehsbench_score is not None else round(self.closer_score, 4)
+        return {**asdict(self), "partial_score": self.partial_score, "closer_score": closer}
 
 
 def episode_reward(outcome: EpisodeOutcome, mode: str = "partial", malformed_penalty: float = 0.05,
@@ -129,7 +143,7 @@ def _last_progress(record: Any, name: str) -> float:
     for step in reversed(record.steps):
         progress = (step.result.info or {}).get("progress")
         if progress:
-            return float(progress[name])
+            return float(progress.get(name, 0.))
     return 0.0
 
 
@@ -161,9 +175,25 @@ class _FnScorer:
         return Score(value=self.fn(record))
 
 
-def episode_scorers() -> list[Any]:
+def _ehs_result(record: Any) -> dict:
+    # Never sum cumulative snapshots or take the best step: reversing a turn can lose credit.
+    if not record.steps:
+        return {"total": 0., "partial": 0., "progress": {}}
+    return record.steps[-1].result.info["ehsbench"]
+
+
+def episode_scorers(ehsbench_task: str | None = None) -> list[Any]:
     """The inspect-robots scorers every mrrobo task attaches."""
     scorers = [_FnScorer(SCORE_SUCCESS, _record_success), _FnScorer(SCORE_CHUNKS, _model_chunks)]
+    if ehsbench_task is not None:
+        from ehsbench.scoring import WEIGHTS
+        from ehsbench.tasks import TASKS
+
+        scorers.append(_FnScorer(SCORE_EHS, lambda r: _ehs_result(r)["total"]))
+        scorers.append(_FnScorer("lb_ehsbench_partial", lambda r: _ehs_result(r)["partial"]))
+        for name in WEIGHTS[TASKS[ehsbench_task].capability]:
+            scorers.append(_FnScorer(f"lb_{name}", lambda r, n=name: _ehs_result(r)["progress"].get(n, 0.)))
+        return scorers
     for name in SUBTASKS:
         scorers.append(_FnScorer(_SCORE_SUBTASK[name], lambda r, n=name: _latched_subtasks(r)[n]))
     for name in PROGRESS:
@@ -198,6 +228,12 @@ def outcomes_from_scene_result(sample: Any) -> list[EpisodeOutcome]:
         llm_calls = int((meta.get("llm_usage") or {}).get("llm_calls", 0))
         if scores and scores.get(SCORE_SUCCESS) is not None:
             chunks = int(scores.get(SCORE_CHUNKS) or 0)
+            ehs = scores.get(SCORE_EHS)
+            progress = None
+            if ehs is not None:
+                progress = {name[3:]: float(value) for name, value in scores.items()
+                            if name.startswith("lb_") and value is not None
+                            and name not in (SCORE_SUCCESS, SCORE_CHUNKS, SCORE_EHS, "lb_ehsbench_partial")}
             legacy = _SCORE_SUBTASK["nearby"] not in scores  # before the strict test: lb_grasp was the loose check
             outcomes.append(
                 EpisodeOutcome(
@@ -206,7 +242,11 @@ def outcomes_from_scene_result(sample: Any) -> list[EpisodeOutcome]:
                     success=bool(scores[SCORE_SUCCESS]),
                     nearby=bool(scores.get(_SCORE_SUBTASK["grasp" if legacy else "nearby"])),
                     grasp=False if legacy else bool(scores.get(_SCORE_SUBTASK["grasp"])),
-                    lift=bool(scores.get(_SCORE_SUBTASK["lift"])),
+                    lift=(progress.get("lift", 0.) >= 1 if progress is not None
+                          else bool(scores.get(_SCORE_SUBTASK["lift"]))),
+                    ehsbench_score=float(ehs) if ehs is not None else None,
+                    ehsbench_progress=progress,
+                    ehsbench_partial=float(scores["lb_ehsbench_partial"]) if ehs is not None else None,
                     transport=bool(scores.get(_SCORE_SUBTASK["transport"])),
                     reach=float(scores.get(_SCORE_SUBTASK["reach"]) or 0.0),
                     carry=float(scores.get(_SCORE_SUBTASK["carry"]) or 0.0),

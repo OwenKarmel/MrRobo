@@ -68,6 +68,23 @@ def episode_view(mode: str | None, task: str, seed: int) -> dict[str, Any] | Non
     return {"mode": mode or "nominal", "seed": key}
 
 
+def worker_embodiment(current: Any, spec: SceneSpec) -> Any:
+    """Route EHSBench jobs to the adapter that supplies native score snapshots."""
+    from mrrobo.embodiments import embodiment as arena
+    from mrrobo.embodiments.ehsbench import EHSBenchEmbodiment
+
+    ehs = spec.arena_env.startswith("ehsbench:")
+    if current is not None:
+        if isinstance(current, EHSBenchEmbodiment) == ehs and (not ehs or current.spec.arena_env == spec.arena_env):
+            return current
+        arena._ACTIVE_APP = current.release_scene()
+    if not ehs:
+        return arena.ArenaEmbodiment(spec, device="cuda:0")
+    adapter = EHSBenchEmbodiment(spec, device="cuda:0")
+    adapter._app = arena._ACTIVE_APP
+    return adapter
+
+
 def run_episode(embodiment: Any, job: dict[str, Any], proxy: str, log_root: Path) -> dict[str, Any]:
     from inspect_robots import eval as inspect_eval
 
@@ -122,9 +139,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format=f"[{args.worker_id}] %(asctime)s %(message)s")
 
-    from mrrobo.embodiments.embodiment import ArenaEmbodiment
-
-    embodiment: ArenaEmbodiment | None = None
+    embodiment = None
     client = httpx.Client(base_url=args.proxy, timeout=60.0)
     log_root = Path(args.log_root)
     while True:
@@ -138,8 +153,7 @@ def main(argv: list[str] | None = None) -> None:
         job = resp.json()
         t0 = time.monotonic()
         try:
-            if embodiment is None:
-                embodiment = ArenaEmbodiment(Path(job["task_dir"]), device="cuda:0")
+            embodiment = worker_embodiment(embodiment, SceneSpec.load(Path(job["task_dir"])))
             result = run_episode(embodiment, job, args.proxy, log_root)
         except Exception as exc:  # an episode failure must not kill the worker
             logger.error("job %s failed: %s", job["job_id"], traceback.format_exc())

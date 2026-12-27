@@ -46,7 +46,7 @@ def build_task(spec: SceneSpec, seeds: Sequence[int]) -> Any:
     return Task(
         name=spec.task_name,
         scenes=scenes,
-        scorer=episode_scorers(),
+        scorer=episode_scorers(spec.arena_env.split(":", 1)[1] if spec.arena_env.startswith("ehsbench:") else None),
         max_steps=spec.max_env_steps,
         metadata={"arena_env": spec.arena_env, "split": spec.split, "level": spec.level},
     )

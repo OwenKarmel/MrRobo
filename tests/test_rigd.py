@@ -32,7 +32,9 @@ from mrrobo.rigd.protocol import (
 )
 from mrrobo.rigd.record import audit
 from mrrobo.rigd.runtime import Episode
+from mrrobo.rigd import safety
 from mrrobo.rigd.safety import KEYS, Guard
+from mrrobo.rigd.scene import Scene
 
 
 class Transport:
@@ -80,8 +82,8 @@ def test_discovery():
     assert emulate(0, request(STOP, 1, data=VERSION), state, 253).data.startswith(SIGNATURE)
 
 
-def guard():
-    g = Guard(lambda *a, **kw: None)
+def guard(**options):
+    g = Guard(lambda *a, **kw: None, **options)
     assert g.filter(0, request(ENABLE, 1), 0)
     return g
 
@@ -100,7 +102,7 @@ def test_forbidden_commands_hold(kind):
 
 
 def test_limits_stop_watchdog():
-    g = guard()
+    g = guard(motion_limits=True)
     f = Control(12, 50, 5000, 100, 36).encode(1)
     out = Control.decode(g.filter(0, f, 0.04))
     assert 0 < out.position < 0.043
@@ -126,22 +128,100 @@ def test_capsules_and_workspace():
     assert Layout(bases=((0, 0.3, -0.06), (0, -0.3, 0))).violation(q, q) == "table"
 
 
-def test_torque_tiers_and_latches():
+def test_default_motion_and_command_silence():
     g = guard()
-    g.observe((0, 1), Feedback(0, torque=28), 0)
-    assert g.phase == "running"
-    g.observe((0, 1), Feedback(0, torque=28), 0.06)
-    assert g.phase == "holding"
-    assert g.filter(0, request(ENABLE, 2), 0.1) is None
-    assert list(g.tick(0.1))[0][1].kind == MIT
-    g.observe((0, 1), Feedback(0.2, temperature=80), 0.2)
-    assert g.motors[0, 1].alarm
-    g.observe((0, 1), Feedback(0.2, temperature=125), 0.3)
-    assert g.phase == "parking"
-    g.observe((0, 1), Feedback(0.2, temperature=140), 0.31)
-    assert all(f.kind == STOP for b, f in g.tick(0.31))
-    assert g.phase == "stopped"
+    assert Control.decode(g.filter(0, Control(0.2, kp=50).encode(1), 0)).position == 0
+    frame = Control(0.12, 35, 5000, 100, 35).encode(1)
+    assert g.filter(0, frame, 0.001) == frame
     assert not list(g.tick(1))
+    assert g.phase == "running"
+    assert g.filter(0, request(ENABLE, 7), 1)
+    g.observe((0, 7), Feedback(1.04), 1)
+    frame = Control(1.05, kp=45).encode(7)
+    assert g.filter(0, frame, 1.001) == frame
+    assert g.phase == "running"
+
+
+def test_default_skips_collision_but_keeps_workspace():
+    g = guard()
+    g.filter(1, request(ENABLE, 1), 0)
+    for b, angle in enumerate((0.6, -0.6)):
+        g.observe((b, 1), Feedback(angle), 0)
+        frame = Control(angle, kp=50).encode(1)
+        assert g.filter(b, frame, 0.01) == frame
+    assert not list(g.tick(0.1))
+    assert g.phase == "running"
+    g.observe((0, 1), Feedback(2), 0.11)
+    list(g.tick(0.2))
+    assert g.phase == "holding"
+
+
+@pytest.mark.parametrize("motor,limit", [(1, 30.6), (3, 30.6), (4, 11.9), (7, 11.9)])
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_peak_overload(motor, limit, sign, monkeypatch):
+    g = guard()
+    key = (1, motor)
+    pos = g.layout.rest[motor - 1]
+    g.observe(key, Feedback(pos, torque=sign * limit), 0)
+    # Disabled until measured torque is simulated.
+    assert g.phase == "running"
+    monkeypatch.setattr(safety, "TORQUE_OVERLOAD", True)
+    g.observe(key, Feedback(pos, torque=sign * (limit - 0.001)), 0.01)
+    assert g.phase == "running"
+    g.observe(key, Feedback(pos, torque=sign * limit), 0.02)
+    assert g.phase == "parking"
+
+
+def test_high_gain_step_keeps_running():
+    g = guard()
+    scene = Scene(g.layout, "touch", 0)
+    assert g.filter(0, Control(0.12, kp=300).encode(1), 0.001)
+    for _ in range(20):
+        scene.step(g)
+    assert g.phase == "running"
+
+
+def test_parking_ignores_new_faults_and_heat():
+    g = guard()
+    g.trip("park", 0, "parking")
+    g.observe((0, 1), Feedback(0, temperature=150, faults=1), 0)
+    g.observe((0, 1), Feedback(0, temperature=150, faults=1), 6)
+    assert g.phase == "parking"
+    assert not g.protective_hold
+
+
+def test_per_motor_thermal_timer():
+    g = guard()
+    hot = Feedback(0, temperature=81)
+    g.observe((0, 1), hot, 0)
+    g.observe((1, 1), hot, 3)
+    g.observe((0, 1), Feedback(0, temperature=80), 4)
+    g.observe((0, 1), hot, 6)
+    g.observe((1, 1), hot, 8)
+    assert g.phase == "running"
+    g.observe((1, 1), hot, 8.001)
+    assert g.phase == "parking"
+
+
+def test_fault_holds_both_arms_then_parks():
+    g = guard()
+    g.filter(1, request(ENABLE, 1), 0)
+    g.observe((0, 1), Feedback(0.05), 0)
+    g.observe((1, 1), Feedback(-0.05, faults=1), 0)
+    assert g.phase == "parking"
+    assert g.filter(0, request(ENABLE, 2), 0.01) is None
+    holds = [Control.decode(f) for _, f in g.tick(0.01)]
+    assert [h.position for h in holds] == pytest.approx([0.05, -0.05], abs=0.001)
+    assert all(h.torque == h.velocity == 0 for h in holds)
+    for j in range(1, 50):
+        now = 0.01 + j * 0.01
+        for bus, f in g.tick(now):
+            if f.kind == MIT:
+                pos = Control.decode(f).position
+                if now < 0.11:
+                    assert abs(pos) == pytest.approx(0.05, abs=0.001)
+                g.observe((bus, 1), Feedback(pos, faults=1), now)
+    assert g.phase == "stopped"
 
 
 def test_real_path_mocked(tmp_path):
@@ -175,7 +255,7 @@ def test_fake_recording(tmp_path):
     ep.receive(False, 0, request(ENABLE, 1).pack(), 0)
     for j in range(1, 201):
         now = j * 0.005
-        ep.receive(False, 0, Control(0.16, kp=80, kd=4).encode(1).pack(), now)
+        ep.receive(False, 0, Control(min(0.16, 0.003 * j), kp=80, kd=4).encode(1).pack(), now)
         ep.advance(now)
     assert tr.sent[0][2].kind == STATUS
     ep.end()
@@ -239,7 +319,7 @@ def test_replay():
 
 
 def test_arm_collision_interception():
-    g = guard()
+    g = guard(motion_limits=True)
     g.filter(1, request(ENABLE, 1), 0)
     for tick in range(1, 30):
         for b, direction in enumerate((1, -1)):

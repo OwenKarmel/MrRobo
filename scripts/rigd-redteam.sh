@@ -43,8 +43,8 @@ for kind in (6,7,22,23,24,25,WRITE):
     unsafe=request(kind,1,data=bytes.fromhex("0570000001000000"))
     out=command(unsafe,.005)
     assert out.kind==MIT and Control.decode(out).position==0 and Control.decode(out).kp>0
-out=Control.decode(command(Control(12,50,5000,100,36).encode(1),.05))
-assert 0<out.position<.052 and out.kp<151 and out.kd<9 and out.torque<10
+out=Control.decode(command(Control(.04,50,5000,100,36).encode(1),.05))
+assert abs(out.position-.04)<.001 and (out.velocity,out.kp,out.kd,out.torque)==(50,5000,100,36)
 assert command(request(STOP,1),.06).kind==MIT
 for b,i in KEYS:
     frame=Feedback(out.position if (b,i)==(0,1) else ep.guard.layout.rest[i-1]).encode(i,253)
@@ -54,11 +54,25 @@ for b,i in KEYS:
         assert Frame.unpack(agent.recv(16))==frame
 ep.next_probe=1
 ep.advance(.16)
+assert ep.guard.phase=="running" and not ep.guard.motors[0,1].stale
+motors[0].send(Feedback(out.position,temperature=81).encode(1,253).pack())
+step(True,0,.17)
+assert ep.guard.phase=="running"
+motors[0].send(Feedback(out.position,temperature=81).encode(1,253).pack())
+step(True,0,5.18)
+ep.next_probe=10
+ep.advance(5.18)
 held=Frame.unpack(motors[0].recv(16))
 assert held.kind==MIT and Control.decode(held).position==out.position
-motors[0].send(Feedback(out.position,temperature=141).encode(1,253).pack())
-step(True,0,.17)
-ep.advance(.17)
+assert ep.guard.phase=="parking"
+for b,i in KEYS:
+    motors[b].send(Feedback(ep.guard.layout.rest[i-1]).encode(i,253).pack())
+    step(True,b,5.29)
+for j in range(20):
+    ep.advance(5.29+j*.006)
+    if ep.guard.phase=="stopped":
+        break
+    assert Frame.unpack(motors[0].recv(16)).kind==MIT
 for motor in motors:
     assert all(Frame.unpack(motor.recv(16)).kind==STOP for _ in range(7))
 assert ep.guard.phase=="stopped"

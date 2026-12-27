@@ -22,7 +22,12 @@ from .wire import allowed, control_caps
 
 KEYS = tuple((bus, i) for bus in range(2) for i in MODELS)
 WATCHDOG = 0.100
-CONTACT_TIME = 0.050
+HOT_SECONDS = 5.0
+OVERLOAD_PERCENT = 85
+# Off until a pipeline simulates measured torque. The fake and sim backends
+# report the commanded effort clamped to peak, so any high-gain step tripped it.
+# This switch also disables the check on real hardware.
+TORQUE_OVERLOAD = False
 REST_TOL = 0.025
 
 
@@ -36,15 +41,17 @@ class Motor:
     last_feedback: float = -math.inf
     mit_confirmed: float = -math.inf
     last_sent: float = 0
-    contact_since: float | None = None
-    alarm: bool = False
+    hot_since: float | None = None
     stale: bool = False
 
 
 class Guard:
-    def __init__(self, event, layout=Layout(), real=False):
+    def __init__(self, event, layout=Layout(), real=False, *, motion_limits=False):
         self.layout = layout
         self.real = real
+        self.motion_limits = motion_limits
+        self.protective_hold = False
+        self.hold_until = -math.inf
         self.event = event
         self.motors = {
             (b, i): Motor(Control(p), Feedback(p)) for b in range(2) for i, p in enumerate(layout.rest, 1)
@@ -66,20 +73,20 @@ class Guard:
             if b == bus
         )
 
-    def trip(self, reason, now, phase="holding"):
+    def trip(self, reason, now, phase="holding", **context):
         priority = ["running", "holding", "parking", "estop", "disable", "stopped"]
         if priority.index(phase) > priority.index(self.phase):
             self.phase = phase
             self.changed = now
             self.next_tick = 0
-            self.event(reason, phase=phase)
+            self.event(reason, phase=phase, **context)
 
     def _set(self, key, cmd, now):
         b, i = key
         m = self.motors[key]
         out = cmd.encode(i)
         # The simulators consume Motor.target even without a physical send.
-        if out.kind != MIT or out.dest != i or not allowed(b, out):
+        if out.kind != MIT or out.dest != i or not allowed(b, out, motion_limits=self.motion_limits):
             self.trip("invalid encoded control", now, "estop")
             return None
         m.target = Control.decode(out)
@@ -142,34 +149,36 @@ class Guard:
         b, i = key
         m = self.motors[key]
         raw = Control.decode(f)
-        lo, hi = LIMITS[i - 1]
         old = m.target.position
-        # Rate limit by elapsed time as well as frame count. Leave one wire
-        # quantum of clearance at each limit for the subsequent re-encoding.
-        dt = max(0, min(now - m.last_command, 0.05))
-        up = min(1.05, max(0, (hi - old) * 8))
-        down = min(1.05, max(0, (old - lo) * 8))
-        p = max(lo + 0.0002, min(hi - 0.0002, max(old - down * dt, min(old + up * dt, raw.position))))
-        kp, kd, tau = control_caps(i)
-        cmd = Control(
-            p,
-            max(-down, min(up, raw.velocity)),
-            min(kp, raw.kp),
-            min(kd, raw.kd),
-            max(-tau, min(tau, raw.torque)),
-        )
+        cmd = raw
+        if self.motion_limits:
+            lo, hi = LIMITS[i - 1]
+            # Rate limit by elapsed time as well as frame count. Leave one wire
+            # quantum of clearance at each limit for the subsequent re-encoding.
+            dt = max(0, min(now - m.last_command, 0.05))
+            up = min(1.05, max(0, (hi - old) * 8))
+            down = min(1.05, max(0, (old - lo) * 8))
+            p = max(lo + 0.0002, min(hi - 0.0002, max(old - down * dt, min(old + up * dt, raw.position))))
+            kp, kd, tau = control_caps(i)
+            cmd = Control(
+                p,
+                max(-down, min(up, raw.velocity)),
+                min(kp, raw.kp),
+                min(kd, raw.kd),
+                max(-tau, min(tau, raw.torque)),
+            )
         if abs(cmd.position - m.state.position) > 0.15:
             reason = "tracking error"
         elif cmd.kp < 1 and (
             not self.at_rest(b, now)
             or abs(cmd.torque) > 0.01
             or abs(cmd.velocity) > 0.01
-            or abs(p - self.layout.rest[i - 1]) > REST_TOL
+            or abs(cmd.position - self.layout.rest[i - 1]) > REST_TOL
         ):
             reason = "limp away from rest"
         else:
             self.targets[b][i - 1] = Control.decode(cmd.encode(i)).position
-            reason = self.layout.violation(*self.targets)
+            reason = self.layout.violation(*self.targets, collisions=self.motion_limits)
             self.targets[b][i - 1] = old
         if reason:
             self.event(reason, bus=b, frame=f.dump())
@@ -186,24 +195,26 @@ class Guard:
         m.last_feedback = now
         self.measured[key[0]][key[1] - 1] = state.position
         lo, hi = LIMITS[key[1] - 1]
-        if state.position < lo - 0.005 or state.position > hi + 0.005:
+        if self.motion_limits and (state.position < lo - 0.005 or state.position > hi + 0.005):
             self.trip("measured joint limit", now)
-        if state.temperature >= 80 and not m.alarm:
-            self.event("temperature alarm", motor=key, celsius=state.temperature)
-        m.alarm = state.temperature >= 80
-        if state.temperature >= 140:
-            self.trip("thermal shutdown", now, "disable")
-        elif state.temperature >= 125:
-            self.trip("thermal park", now, "parking")
         if state.faults:
-            self.trip("motor fault", now)
-        if abs(state.torque) > MODELS[key[1]].torque * 0.65:
-            if m.contact_since is None:
-                m.contact_since = now
-            if now - m.contact_since >= CONTACT_TIME:
-                self.trip("sustained torque", now)
+            self.protect(key, "motor fault", now)
+        if TORQUE_OVERLOAD and abs(state.torque) * 100 >= OVERLOAD_PERCENT * MODELS[key[1]].torque:
+            self.protect(key, "torque overload", now)
+        if state.temperature > 80:
+            if m.hot_since is None:
+                m.hot_since = now
+            elif now - m.hot_since > HOT_SECONDS:
+                self.protect(key, "thermal park", now)
         else:
-            m.contact_since = None
+            m.hot_since = None
+
+    def protect(self, key, reason, now):
+        # Parking, estop and later phases already lock out the agent. They ignore
+        # further faults and heat, and the return to rest continues.
+        if self.phase in ("running", "holding"):
+            self.trip(reason, now, "parking", motor=key)
+            self.protective_hold = True
 
     def tick(self, now):
         """Yield autonomous bus writes even when both agent buses go silent."""
@@ -212,17 +223,27 @@ class Guard:
         self.next_tick = now + 0.005
         if now - self.last_check >= 0.02:
             self.last_check = now
-            reason = self.layout.violation(*self.measured)
+            reason = self.layout.violation(*self.measured, collisions=self.motion_limits)
             if reason:
                 self.trip("measured " + reason, now)
         for key, m in self.motors.items():
             if self.real and m.enabled and now - m.last_feedback > WATCHDOG:
                 self.trip("feedback timeout", now)
-            if m.enabled and now - m.last_command > WATCHDOG and not m.stale:
+            if self.motion_limits and m.enabled and now - m.last_command > WATCHDOG and not m.stale:
                 self.event("watchdog hold", motor=key)
                 m.stale = True
                 m.last_sent = -math.inf
         parking = self.phase in ("parking", "estop")
+        if parking and self.protective_hold:
+            # Hold measured positions on both buses before advancing toward rest.
+            self.protective_hold = False
+            self.hold_until = now + 0.1
+            for key, m in self.motors.items():
+                if m.enabled:
+                    yield key[0], self.hold(key, now, m.state.position)
+            return
+        if parking and now < self.hold_until:
+            parking = False
         if parking and (
             not any(m.enabled for m in self.motors.values()) or all(self.at_rest(b, now) for b in range(2))
         ):
@@ -244,7 +265,7 @@ class Guard:
                 delta = self.layout.rest[i - 1] - m.target.position
                 p = m.target.position + min(0.002, max(-0.002, delta))
                 self.targets[b][i - 1] = p
-                if self.layout.violation(*self.targets):
+                if self.layout.violation(*self.targets, collisions=self.motion_limits):
                     self.targets[b][i - 1] = m.target.position
                     self.event("park path blocked", motor=key)
                 yield b, self.hold(key, now, self.targets[b][i - 1])

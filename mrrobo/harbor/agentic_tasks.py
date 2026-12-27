@@ -181,7 +181,7 @@ source = "/rig-export"
     protection = (
         "Direct supervised operation. Only scan, MIT, enable and stop pass. No watchdog, soft limits, or collision guards. Never stop an unsupported arm."
         if direct
-        else f"Zeroing, ID changes, flash and mode changes are locked. Avoid disabling away from rest. A 100 ms silence triggers holds.{safety}"
+        else f"Zeroing, ID changes, flash and mode changes are locked. Avoid disabling away from rest. Command silence does not trigger a hold by default. Keep commands within mechanical limits and avoid collisions. Any motor fault, or one motor above 80 °C for more than 5 s, parks and disables both arms and locks out commands for the rest of the episode.{safety}"
     )
     if mjpeg_devices:
         cameras = (

@@ -223,6 +223,10 @@ def _simulate(pipe, layout, task, seed, urdf, cameras, droid_scene=None):
                 motor.enabled, motor.target = command
             for _ in range(steps):
                 sim.step(guard)
+                # Return the triggering feedback before another step overwrites it.
+                if guard.protective_hold:
+                    guard.protective_hold = False
+                    break
             images = list(sim.render(sim.snapshot(guard))) if render else []
             pipe.send((sim.time, sim.success, [m.state for m in guard.motors.values()], images))
     finally:
@@ -286,6 +290,8 @@ class Simulator:
             if not self.pipe.poll():
                 return
             self.receive(guard, cameras, now)
+            if guard.protective_hold:
+                return
         if now >= self.time + DT:
             steps = min(8, int((now - self.time) / DT))
             # Preserve physics ticks. Drop render slots when falling behind.

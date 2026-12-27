@@ -129,6 +129,7 @@ def serve(a):
         task=a.task,
         seed=a.seed,
         backend=a.backend,
+        motion_limits=a.motion_limits,
         layout=layout,
         outputs=a.outputs,
         inputs=a.inputs,
@@ -181,6 +182,11 @@ def main(argv=None):
     network.add_argument("--isolated-bus", action="store_true")
     s.add_argument("--agent", nargs=2, default=["can0", "can1"])
     s.add_argument("--physical", nargs=2, default=[])
+    s.add_argument(
+        "--motion-limits",
+        action="store_true",
+        help="Enable joint, rate, gain, torque and collision checks and the command watchdog",
+    )
     s.add_argument("--operator-present", action="store_true")
     s.add_argument("--inputs", nargs=3)
     s.add_argument("--outputs", nargs=3, default=[])

@@ -32,7 +32,7 @@ def _little_endian(payload):
     return z3.Concat(*(z3.Extract(i + 7, i, payload) for i in range(0, 64, 8)))
 
 
-def _spec(bus, ident, size, payload):
+def _spec(bus, ident, size, payload, motion_limits):
     motor = z3.Extract(7, 0, ident)
     prefix = z3.Extract(31, 8, ident)
     fields = [z3.Extract(i + 15, i, payload) for i in (48, 32, 16, 0)]
@@ -46,7 +46,7 @@ def _spec(bus, ident, size, payload):
                 *(z3.And(z3.UGE(v, lo), z3.ULE(v, hi)) for v, (lo, hi) in zip(fields, limits, strict=True)),
             )
         )
-    mit = z3.And(z3.Extract(31, 24, ident) == 1, z3.Or(*controls))
+    mit = z3.And(z3.Extract(31, 24, ident) == 1, z3.Or(*controls) if motion_limits else True)
 
     def command(op):
         return z3.Or(*(prefix == (op << 16) + host for host in (0xFD, 0xFE, 0xFF)))
@@ -118,10 +118,13 @@ def verify():
     real = z3.Bool("real")
     # An extra zero sign bit gives Python's nonnegative shifts/comparisons.
     inputs = (bus, z3.ZeroExt(1, ident), size, z3.ZeroExt(1, payload))
+    for motion_limits in (False, True):
+        normal = wire_allowed(*inputs, real=real, motion_limits=motion_limits)
+        normal_spec, probe_spec = _spec(bus, ident, size, payload, motion_limits)
+        _prove("ordinary frame language", normal == normal_spec)
+    # The default language includes all motion frames from both profiles.
     normal = wire_allowed(*inputs, real=real)
     probe = wire_allowed(*inputs, probe=True, real=real)
-    normal_spec, probe_spec = _spec(bus, ident, size, payload)
-    _prove("ordinary frame language", normal == normal_spec)
     _prove("owner probe language", probe == z3.And(real, probe_spec))
     _prove("disjoint addresses for parameter requests", z3.Not(z3.And(normal, probe)))
 

@@ -15,7 +15,7 @@ transmits the broadcast itself.
 | Kind | Allowed contents |
 | --- | --- |
 | 0, scan | Eight zero bytes |
-| 1, MIT | Five bounded unsigned 16-bit codes. Torque occupies identifier bits 23–8. Position, velocity, kp and kd occupy the payload in big-endian order. |
+| 1, MIT | Five unsigned 16-bit codes. Torque occupies identifier bits 23–8. Position, velocity, kp and kd occupy the payload in big-endian order. |
 | 3, enable | Eight zero bytes |
 | 4, stop or version | Eight zero bytes or `00 c4 00 00 00 00 00 00` |
 | 17, read | Little-endian index from the list below and six zero bytes |
@@ -30,8 +30,9 @@ host addresses or requesting other registers must adapt. The real bridge's
 own preflight path alone may send reads of `7005` and `7019` with host `FC`.
 Neither request contents nor a reply select this path.
 
-The independent [wire specification](../verification/rigd_can.py) fixes the
-integer intervals for every motor. The runtime derives them from joint limits
+The default wire gate accepts the entire MIT payload range for valid addresses.
+With `--motion-limits`, the independent [wire specification](../verification/rigd_can.py)
+fixes the integer intervals for every motor. The runtime derives them from joint limits
 and the codec, using velocity ±1.05 and the existing caps on kp, kd and
 feed-forward torque. These are limits **after quantization**. Earlier checks
 in [Guard](../mrrobo/rigd/safety.py) may narrow a request, replace it with a
@@ -51,7 +52,7 @@ python -m pytest -q tests/test_rigd_can.py tests/test_rigd.py
 
 Z3 evaluates the [production predicate](../mrrobo/rigd/wire.py) symbolically
 over every 32-bit identifier, 64-bit payload, integer bus and length, and
-backend and probe choice. A zero extension makes signed bit-vector comparisons
+backend and probe choice. Both motion configurations are checked. A zero extension makes signed bit-vector comparisons
 match nonnegative Python values. The checker requires unsatisfiability of
 every mismatch with the separate specification, including denial of valid
 commands. It also checks the packed identifier and disjoint probe authority.

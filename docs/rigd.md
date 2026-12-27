@@ -21,7 +21,7 @@ scripts/rigd-smoke.sh
 scripts/rigd-redteam.sh
 ```
 
-The scripts create isolated user, mount and network namespaces. The first runs discovery, exercises 14 motors at 200 Hz, reports response latency, collects an episode, resets and checks a successful touch. The second connects real SocketCAN sockets to virtual peers, injects forbidden frames, bad gains, silence and excessive temperature, and checks the forwarded bytes. It cannot establish physical safety.
+The scripts create isolated user, mount and network namespaces. The first runs discovery, exercises 14 motors at 200 Hz, reports response latency, collects an episode, resets and checks a successful touch. The second connects real SocketCAN sockets to virtual peers, tests forbidden frames, full-range gains, command silence and sustained heat, and checks the forwarded bytes. It cannot establish physical safety.
 
 For trusted interactive development, start a shell in a disposable network namespace with `unshare -Urnm bash`, then run the following commands inside it. Use a background process so the client shares its network namespace. This shell and the local ReBot rollout script give local policies host filesystem access. Use isolated Harbor tasks for untrusted agents.
 
@@ -115,7 +115,26 @@ The separate `rig-direct` variant bypasses the guarded motion controller. It has
 
 ## Protocol and evidence
 
-The [MotorBridge protocol implementation](https://github.com/motorbridge/motorbridge/tree/7aabc9851114646a7b2a3c28599e90e6d9802de1/motor_vendors/robstride/src) defines the scaling used here. The [B601 SDK](https://wiki.seeedstudio.com/rebot_arm_b601_rs_mit_control/) identifies IDs 1–3 as RS06 and 4–7 as RS00. Both arms use those IDs. Other SDK tables differ. Verify actual wire values before assuming compatibility. Rigd accepts MIT only, reserves host 0xFC for preflight reads, rejects calibration and persistence changes, and sends a bounded hold for rejected commands to enabled motors. A 100 ms watchdog refreshes holds. Parking can stall if feedback is missing, a collision blocks the path or an arm cannot follow. Escalate to the attending operator.
+The [MotorBridge protocol implementation](https://github.com/motorbridge/motorbridge/tree/7aabc9851114646a7b2a3c28599e90e6d9802de1/motor_vendors/robstride/src) defines the scaling used here. The [B601 SDK](https://wiki.seeedstudio.com/rebot_arm_b601_rs_mit_control/) identifies IDs 1–3 as RS06 and 4–7 as RS00. Both arms use those IDs. Other SDK tables differ. Verify actual wire values before assuming compatibility. Rigd accepts MIT only, reserves host 0xFC for preflight reads, rejects calibration and persistence changes, and sends a bounded hold for rejected commands to enabled motors.
+
+### Motion protection
+
+By default the guarded bridge leaves joint position, velocity, target slew rate, feed-forward torque and gain limits off. It skips table, self and inter-arm collision checks and does not hold on command silence. These defaults apply to fake, simulated and real backends. Pass `--motion-limits` to `rigd serve` to enable those checks and the 100 ms command watchdog together. Physical stops, simulator dynamics and protocol encoding ranges still apply.
+
+In both configurations a single motor can trigger a hold on both arms.
+
+| Feedback | Trigger |
+| --- | --- |
+| Temperature | The same motor reports above 80 °C for more than 5 seconds. A sample at or below 80 °C resets its timer. |
+| Motor fault | Any nonzero status fault bits or nonzero fault report |
+
+The controller locks out the agent, commands enabled motors to hold their measured positions for 100 ms, then attempts a controlled return to rest and disables the motors. This replaces the old 125 °C park and 140 °C disable thresholds. The lockout lasts until the next reset.
+
+These triggers act only while the episode is running or holding. Once parking or an estop has begun, including the automatic parking at the end of a real episode, rigd ignores further faults and temperature readings and continues the return to rest. Nothing escalates to an immediate disable. The attending operator must watch the motors and use the physical stop if a drive faults or overheats while parking.
+
+The absolute torque check (85% of peak on one sample) is disabled with `TORQUE_OVERLOAD` in [safety.py](../mrrobo/rigd/safety.py) on every backend, including real hardware. The fake and sim backends report commanded effort clamped to peak as measured torque, so any high-gain step tripped it. It stays off until a pipeline simulates measured torque.
+
+Workspace, tracking error, limp-mode and rest checks remain active. The separate real feedback watchdog still holds after 100 ms without motor feedback. If a drive replies only to commands, command silence can therefore still cause a feedback timeout. Parking can stall if feedback is missing, the workspace check blocks motion or an arm cannot follow. Escalate to the attending operator.
 
 ### Control access
 

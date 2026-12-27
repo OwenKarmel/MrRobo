@@ -55,12 +55,14 @@ class Layout:
     def table_collision(self, link, a, b, radius):
         return min(a[2], b[2]) < radius
 
-    def violation(self, left, right):
+    def violation(self, left, right, *, collisions=True):
         arms = []
         for bus, q in enumerate((left, right)):
             pts = self.points(bus, tuple(q[:6]))
             if any(p < lo or p > hi for p, lo, hi in zip(pts[-1], self.low, self.high)):
                 return "workspace"
+            if not collisions:
+                continue
             links = list(zip(pts, pts[1:], self.radii))
             for j, (a, b, r) in enumerate(links):
                 if self.table_collision(j, a, b, r):

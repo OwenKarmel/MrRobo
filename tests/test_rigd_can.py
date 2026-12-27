@@ -123,7 +123,7 @@ def test_rejections_preserve_holds():
 
 def test_output_gate_covers_both_transports(episode, monkeypatch):
     # A bug in an upstream filter must not reach emulation or the bus.
-    for bad in (*_forbidden(), can.Control(12).encode(1), can.request(can.SCAN, 9)):
+    for bad in (*_forbidden(), can.request(can.SCAN, 9)):
         monkeypatch.setattr(episode.guard, "filter", lambda *_, frame=bad: frame)
         episode.receive(False, 0, can.request(can.SCAN, 1).pack(), 0)
         episode.buses.send.assert_not_called()
@@ -131,8 +131,29 @@ def test_output_gate_covers_both_transports(episode, monkeypatch):
         assert episode.guard.phase == "estop"
 
 
+def test_fault_report_locks_real_bridge(tmp_path):
+    episode = Episode(Mock(), tmp_path, backend="real")
+    try:
+        fault = can.request(can.FAULT, 0xFD, 4, bytes.fromhex("0100000000000000"))
+        episode.receive(True, 1, fault.pack(), 0.01)
+        assert episode.guard.phase == "parking"
+        assert episode.events[-1]["motor"] == (1, 4)
+    finally:
+        episode.finish()
+
+
+def test_optional_wire_caps(episode):
+    frame = can.Control(0.02, 30, 4000, 90, 32).encode(1)
+    assert wire.allowed(0, frame)
+    episode.guard.motion_limits = True
+    episode.transmit(0, frame, 0.01)
+    assert episode.guard.phase == "estop"
+    episode.buses.send.assert_not_called()
+    assert not episode.pending
+
+
 def test_target_commit_checks_encoded_frame(monkeypatch):
-    guard = Guard(lambda *args, **kwargs: None)
+    guard = Guard(lambda *args, **kwargs: None, motion_limits=True)
     guard.filter(0, can.request(can.ENABLE, 1), 0)
     before = guard.motors[0, 1].target
     invalid = can.Control(0, kp=5000).encode(1)

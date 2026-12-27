@@ -82,6 +82,7 @@ class Episode:
         camera_dir=None,
         wall_limit=None,
         mjpeg_devices=False,
+        motion_limits=False,
     ):
         self.buses = buses
         self.backend = backend
@@ -92,7 +93,7 @@ class Episode:
         self.wall_limit = wall_limit
         self.latency = latency
         self.events = collections.deque(maxlen=256)
-        self.guard = Guard(self.event, layout, self.real)
+        self.guard = Guard(self.event, layout, self.real, motion_limits=motion_limits)
         self.pending = []
         self.disconnected = set()
         self.trigger = None
@@ -162,7 +163,7 @@ class Episode:
 
     def transmit(self, b, f, now, *, probe=False):
         # Check every path, including watchdog holds, shutdown and preflight.
-        if not allowed(b, f, probe=probe, real=self.real):
+        if not allowed(b, f, probe=probe, real=self.real, motion_limits=self.guard.motion_limits):
             self.event("invalid outgoing command", bus=b, frame=f.dump())
             self.guard.trip("invalid outgoing command", now, "estop")
             return
@@ -201,7 +202,7 @@ class Episode:
             if f.kind == STATUS and not f.data.startswith(SIGNATURE):
                 self.guard.observe(key, Feedback.decode(f), now)
             elif f.kind == FAULT and any(f.data):
-                self.guard.trip("motor fault report", now)
+                self.guard.protect(key, "motor fault report", now)
             elif f.kind == READ and f.data[:4] == bytes.fromhex("05700000") and not (f.id & 0xFF0000):
                 m = self.guard.motors[key]
                 m.mit_confirmed = now if f.data[4] == 0 else -math.inf
@@ -256,6 +257,8 @@ class Episode:
                 if self.scene.time + DT > now:
                     break
                 self.scene.step(self.guard)
+                if self.guard.protective_hold:
+                    break
             if self.scene.time >= self.next_camera:
                 self.cameras.submit(self.guard)
                 self.next_camera += 1 / 30

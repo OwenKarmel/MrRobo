@@ -63,7 +63,7 @@ def _mit(motor, extra, data):
     return allowed
 
 
-def wire_allowed(bus, ident, size, data, *, probe=False, real=False):
+def wire_allowed(bus, ident, size, data, *, probe=False, real=False, motion_limits=False):
     """Unflagged identifier and big-endian payload integer. Only the owner sets probe."""
     kind, extra, motor = ident >> 24, (ident >> 8) & 65535, ident & 255
     address = ((bus == 0) | (bus == 1)) & (size == 8) & (1 <= motor) & (motor <= 7)
@@ -83,9 +83,14 @@ def wire_allowed(bus, ident, size, data, *, probe=False, real=False):
     # MotorBridge and RobStride SDK host addresses. MIT uses all 16 bits
     # for torque instead. In particular its low byte is not a host address.
     host = (0xFD <= extra) & (extra <= 0xFF)
-    return address & ((host & setup) | ((kind == MIT) & _mit(motor, extra, data)))
+    motion = kind == MIT
+    if motion_limits:
+        motion &= _mit(motor, extra, data)
+    return address & ((host & setup) | motion)
 
 
-def allowed(bus, frame, *, probe=False, real=False):
+def allowed(bus, frame, *, probe=False, real=False, motion_limits=False):
     payload = int.from_bytes(frame.data, "big")
-    return wire_allowed(bus, frame.id, len(frame.data), payload, probe=probe, real=real)
+    return wire_allowed(
+        bus, frame.id, len(frame.data), payload, probe=probe, real=real, motion_limits=motion_limits
+    )

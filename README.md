@@ -192,3 +192,28 @@ such as a rim or stem. v2 adds graded credit: how close the gripper was when it 
 close the lifted object was to its destination when let go. Results from before v1 load with their
 loose grasp as "nearby". The demonstration and SFT configs use `success_tiebreak`, which only labels
 episodes; it does not train anything.
+
+## What lives outside the repository
+
+Everything a run needs sits under one root directory (by default the one holding this checkout):
+
+```
+<root>/MrRobo              this repository, its worktrees, .venv (CLI) and .venv-learner (vLLM, trainer)
+<root>/MrRobo/.scratch     Hugging Face cache, learner caches, temporary files, the simulators' $HOME
+<root>/IsaacLab-Arena      Arena checkout (RoboLab tasks, OpenPI client) and its .venv, the workers' Python
+<root>/python              uv-managed CPython 3.12 that the three venvs are built on
+```
+
+`source scripts/env.sh` exports the matching variables (`MRROBO_ROOT`, `ARENA_ROOT`, `HF_HOME`,
+`XDG_CACHE_HOME`, `TMPDIR`, `MRROBO_WORKER_HOME`, `MRROBO_ISAAC_CACHE`, `PYTHONPATH`); `mrrobo.paths`
+applies the same defaults in Python. Override any of them to put one piece elsewhere.
+`workers.worker_python` is only needed in a config to use a different simulator Python.
+
+Outside the root: Harbor runs need rootless Podman with GPUs exposed through CDI, and the worker images
+it builds belong to the user who built them (another account rebuilds them). Run outputs that configs
+name (`init_adapter`, `manifests`, `schedule`) are relative to the working directory.
+
+To move the root: copy it whole, then replace the old root path in the venvs' text files
+(`pyvenv.cfg`, `bin/` scripts, `.pth` files and editable-install finders), since venvs store absolute
+paths. Check with `grep -rlI <old root>` and by starting `.venv-learner/bin/python -c "import vllm"`
+and `IsaacLab-Arena/.venv/bin/python -c "import isaaclab_arena"`.

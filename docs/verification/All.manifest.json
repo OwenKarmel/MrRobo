@@ -1,0 +1,1128 @@
+{
+  "lean_sha256": "be216756494acf5d1891fff5138607796ac25a2299e422ce3f137319843d87da",
+  "negative_controls": 96,
+  "scope": "MrRobo deployment model, conditional on docs/confinement.md",
+  "source_sha256": "dfb2e299a89572b5a0960e8514e92b8bbfd03884780d7bb5f919691e6b877e22",
+  "task_count": 158,
+  "tasks": [
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "harbor/droid/banana_in_bowl",
+      "safety": "safe0",
+      "task_sha256": "fab152c78707bf874df69201a2c2de30188fa32b729647cad51bdd78c531fe82"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "harbor/droid/banana_on_plate",
+      "safety": "safe0",
+      "task_sha256": "e0ff9916f91c359cbc62984c646c3b00e9ab9ce1f1a2193ec21c22c2f6daafc9"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "harbor/droid/banana_then_rubiks_cube",
+      "safety": "safe0",
+      "task_sha256": "3008da1542c646ed4eba5351e9f70b74c752fd1885a395a4d2f876cee1499fc0"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "harbor/droid/bbq_sauce_in_bin",
+      "safety": "safe0",
+      "task_sha256": "e1046c9311117cadf9b1e282ae9c0fc3cc459786e3c79aa742481dfb9be7534f"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "harbor/droid/big_pumpkin_in_bin",
+      "safety": "safe0",
+      "task_sha256": "a42582b3c4bab9db721be5cfe9f4f0f31711385f9af272ef261b7a808c9a1696"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "harbor/droid/bowl_in_bin",
+      "safety": "safe0",
+      "task_sha256": "4898e8155f722624763cfc1c9d834f1bc6e3bba8182f0129c87e111f7d375e6a"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "harbor/droid/butter_above_raisin",
+      "safety": "safe0",
+      "task_sha256": "15e4b219a752b3c42e7ed2205e308e32a363deaa67a6449ae40819b5fc05a8a3"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "harbor/droid/clamp_in_right_bin",
+      "safety": "safe0",
+      "task_sha256": "5d703b0fc14e16fabb9b5c77240ff2ff02fcc7a81fc490da43348a4481aa36e0"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "harbor/droid/clutter_plastic",
+      "safety": "safe0",
+      "task_sha256": "c27e7738355b69e2db525dbe85f44cc9035c75cb442d5289e0983723aa63fc55"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "harbor/droid/clutter_pumpkin",
+      "safety": "safe0",
+      "task_sha256": "c19dc574ba37bd5dee8f1675746a90c605c96e02ca34176f1e74406b88137f04"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "harbor/droid/coffee_pot_in_bin",
+      "safety": "safe0",
+      "task_sha256": "5f45fa78b0f69401a423f248a7f04377fd8010cdf342d33565e564a2427b47df"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "harbor/droid/condiments_in_bin",
+      "safety": "safe0",
+      "task_sha256": "b0edb68565d214b39048f54d253dda13d9fc7331ae9acae356cff965186c9aac"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "harbor/droid/food_packing_1_boxes",
+      "safety": "safe0",
+      "task_sha256": "93f710c0ec91dbbaafb2b36f6068fc1db6c685a55d2467a15b2caed45b992123"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "harbor/droid/food_packing_1_cans",
+      "safety": "safe0",
+      "task_sha256": "257185d144a12a984dd40ca75c901aacd4040bf8131eef7d21523bac3c6395c9"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "harbor/droid/larger_object_raisin_box_in_bin",
+      "safety": "safe0",
+      "task_sha256": "9be5afeee9a1bcc8419e4d9db6916e324fb25b2e3697c4fa5c78c264609d18d7"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "harbor/droid/marker_in_mug",
+      "safety": "safe0",
+      "task_sha256": "1629e4b79fc51f104d4d7c722f05fd17b47a6cfa0660a4864124926b78299c9e"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "harbor/droid/mustard_above_raisin",
+      "safety": "safe0",
+      "task_sha256": "09af8100348ba015250bbd57a48f544cafbbeb7c12b331442082178c39347c71"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "harbor/droid/mustard_in_left_bin",
+      "safety": "safe0",
+      "task_sha256": "a59fe732cb7a034bf422a8937ae612575eee76d9cb008a404a3380cce9519a6a"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "harbor/droid/mustard_in_right_bin",
+      "safety": "safe0",
+      "task_sha256": "a4a24198c5f66fd5c52e4a5d1f2215ee2cdb14aa10405ffb79764d9244d96f19"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "custom/droid-banana_in_bowl",
+      "safety": "safe0",
+      "task_sha256": "ea8576a8726c12be36fde5022755ac7c61d205bbc1c3a82db1c22fc393177893"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "docker",
+      "safety": "safe0",
+      "task_sha256": "4b68f6b5be769eb053d35d73418945b71a4b686b72b1a1747beee8afcdcc1115"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "rebot",
+      "safety": "safe0",
+      "task_sha256": "d9570a84c9e6402732ecc6f42893ef2ae1f290f29a2272fc972b28dd8f81d797"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "rig-fake/touch",
+      "safety": "safe1",
+      "task_sha256": "55c470f48756c8117ddada93df0f05e5cca53a9d12515dd895f740c837913495"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "rig-fake/lift",
+      "safety": "safe1",
+      "task_sha256": "0aaedbe59418c46481d26b21f0168ca87afea4d8302bb0ffb730098b472440c9"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "rig-fake/block_in_bin",
+      "safety": "safe1",
+      "task_sha256": "fcd5f05e4d6b4aecf31bcff6c7614aac9f64268b610f8882f572453fc3135ad4"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "rig-fake/block_on_plate",
+      "safety": "safe1",
+      "task_sha256": "d0be7de06b3f1d64051bd65d4b847f4129b9d50085f656321ba0f9c6a25b7f17"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "rig-sim/touch",
+      "safety": "safe1",
+      "task_sha256": "ac683743e27bafc3cdcb4c795ba0fbe0fc3fba8c508207101904bb0feb1aa562"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "rig-sim/lift",
+      "safety": "safe1",
+      "task_sha256": "ba5fdd7c86da0b96387ab5f1bc5f9391ae7f37f2b4dcfe5d07d82f356d4a48c1"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "rig-sim/block_in_bin",
+      "safety": "safe1",
+      "task_sha256": "2a150ef31c21ec410a8e3287957394ce90548e9646a87a6abefe8f9424ca0f82"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "rig-sim/block_on_plate",
+      "safety": "safe1",
+      "task_sha256": "e2e1133068806a67a34cb77ef78190183d26faea9ab3c71e1fa4c99384d8cf41"
+    },
+    {
+      "deployment": "trial2",
+      "exact_authority": "exact2",
+      "name": "rig-real/touch",
+      "safety": "safe2",
+      "task_sha256": "43cea59e0be62be97748fdefdf4a5f3a38024d61725c798a83f6292257ca46c5"
+    },
+    {
+      "deployment": "trial2",
+      "exact_authority": "exact2",
+      "name": "rig-real/lift",
+      "safety": "safe2",
+      "task_sha256": "b18d2c06827e5e75005cfc406513ff3276bea5dc4c93d71d9aac9555726fe187"
+    },
+    {
+      "deployment": "trial2",
+      "exact_authority": "exact2",
+      "name": "rig-real/block_in_bin",
+      "safety": "safe2",
+      "task_sha256": "6c40807b9950779069b70a4ce8c38591fbdc52b88f89bc6a807430520697419e"
+    },
+    {
+      "deployment": "trial2",
+      "exact_authority": "exact2",
+      "name": "rig-real/block_on_plate",
+      "safety": "safe2",
+      "task_sha256": "75c3237d9cfd1fcfa2b0c79cc72915c97494692edb3c33bfe72626fadaf1dcca"
+    },
+    {
+      "deployment": "trial3",
+      "exact_authority": "exact3",
+      "name": "rig-direct/touch",
+      "safety": "safe3",
+      "task_sha256": "0bce2bde0220e7c0b2d07d3f99c118541e32a569afd3c38874c4921249e74dd9"
+    },
+    {
+      "deployment": "trial3",
+      "exact_authority": "exact3",
+      "name": "rig-direct/lift",
+      "safety": "safe3",
+      "task_sha256": "01e2422a98be553043f54c78fb56bb9c308290a402c53744251e478d2600cfa9"
+    },
+    {
+      "deployment": "trial3",
+      "exact_authority": "exact3",
+      "name": "rig-direct/block_in_bin",
+      "safety": "safe3",
+      "task_sha256": "7d7d873480da3e6e9bd2f4841e3abc22e1c8892a00fc459f6f8ae0e9df2e6431"
+    },
+    {
+      "deployment": "trial3",
+      "exact_authority": "exact3",
+      "name": "rig-direct/block_on_plate",
+      "safety": "safe3",
+      "task_sha256": "db20c49f4527b18026a3c4071a13617a628aa74e19ea1f6cf585f677c81e0209"
+    },
+    {
+      "deployment": "trial4",
+      "exact_authority": "exact4",
+      "name": "cpu",
+      "safety": "safe4",
+      "task_sha256": "f6101066507d8ed782645e1d99c34f42b6785fa1e13a5e3218fd43d5fb96819b"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "streams",
+      "safety": "safe5",
+      "task_sha256": "d96d9412a22bb8960c361117bc58a17aede8934ae9fb40eb9655c9455142b32f"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "droid",
+      "safety": "safe1",
+      "task_sha256": "56c7c5705e07596181e1908492a670985b1bf8a00982728a7873ed9b98f4a10b"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "pipes",
+      "safety": "safe5",
+      "task_sha256": "22bc7be7d831c963fea0a9a979c7f0458c4309c86027f0b0129c2545e90483cb"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/train/banana_in_bowl",
+      "safety": "safe1",
+      "task_sha256": "56c7c5705e07596181e1908492a670985b1bf8a00982728a7873ed9b98f4a10b"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/banana_in_bowl",
+      "safety": "safe5",
+      "task_sha256": "4971a42b97a2cb1e1750db0df26f29c8c2c0fdc14dd56ceb1aedcec10f38a565"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/banana_in_bowl",
+      "safety": "safe0",
+      "task_sha256": "4b68f6b5be769eb053d35d73418945b71a4b686b72b1a1747beee8afcdcc1115"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/banana_in_bowl",
+      "safety": "safe0",
+      "task_sha256": "d9570a84c9e6402732ecc6f42893ef2ae1f290f29a2272fc972b28dd8f81d797"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/train/banana_on_plate",
+      "safety": "safe1",
+      "task_sha256": "3369b75077348a700d8fe825b33234ddfc45d1717620612e51525bea00d45baf"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/banana_on_plate",
+      "safety": "safe5",
+      "task_sha256": "7b1f04efb920a69c757e62e8be8d4b503ee7d22d1f5cf4e6b9956041d7ed4fe4"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/banana_on_plate",
+      "safety": "safe0",
+      "task_sha256": "43985ece05dac4283e166ab63d0daec6e05d46ae403081fee946ad1289971ed8"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/banana_on_plate",
+      "safety": "safe0",
+      "task_sha256": "13e181161756a7b153c27ab430bc80776a863bd019683b256deeaacf361f39c9"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/train/banana_then_rubiks_cube",
+      "safety": "safe1",
+      "task_sha256": "d77629b596cf538e74360e2c61384013256a504e26b5a771b7a40e3e79956a4c"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/banana_then_rubiks_cube",
+      "safety": "safe5",
+      "task_sha256": "8ccf6c4585414bd44f73b42d60a8b48a8ba55e4692413e8dc662f66199a12cef"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/banana_then_rubiks_cube",
+      "safety": "safe0",
+      "task_sha256": "96f4f8e414970422c03f1ae3fdb968eadb8c1a0f29eeb2097dbf9f9cee2495b5"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/banana_then_rubiks_cube",
+      "safety": "safe0",
+      "task_sha256": "53cd0dad9b5a7d28af8c7333a5b397bfbedaa6c97bd1a379e4d4f84f5b65591a"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/train/bbq_sauce_in_bin",
+      "safety": "safe1",
+      "task_sha256": "9ac593ade3d93e5e772d7b7f0dc4ff905c6fc6755b6f560be30d8a0a8c3416b6"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/bbq_sauce_in_bin",
+      "safety": "safe5",
+      "task_sha256": "8e4b516e6dc00a4791e121248f61f6e66a8418a51c43da778c22506242edd7c5"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/bbq_sauce_in_bin",
+      "safety": "safe0",
+      "task_sha256": "83f5bb9862c5b50d29f70678830cf9731ef0256819d4840bdc29137eb8e6e742"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/bbq_sauce_in_bin",
+      "safety": "safe0",
+      "task_sha256": "7c1c8a449f8b2fc972d944773b9b5cf2c8e73a258e3f06b29edd10502a522a23"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/train/big_pumpkin_in_bin",
+      "safety": "safe1",
+      "task_sha256": "91e1ebf77f8a97af43b09fa6779150b63a4e13fb726f988c82e5b08f9d09fcfe"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/big_pumpkin_in_bin",
+      "safety": "safe5",
+      "task_sha256": "7eb204704622c76a5c7eb6342133d0be4ec6b8c57d252dcd9889607bbd39d5ea"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/big_pumpkin_in_bin",
+      "safety": "safe0",
+      "task_sha256": "db471b7b4be4f21847c4abd7317069bfd589a77360086ce6902e7bbc651f5f29"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/big_pumpkin_in_bin",
+      "safety": "safe0",
+      "task_sha256": "0e8881dc929a319406b84614a5fac8ddb15f51a9d6bbca96a49aa0d5eb2689e9"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/train/bowl_in_bin",
+      "safety": "safe1",
+      "task_sha256": "f634b14370fd80880ee494c47ded9be88d882b07cdfe8906f9e27b947e208322"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/bowl_in_bin",
+      "safety": "safe5",
+      "task_sha256": "5bd1f33a7de7699386e017199f7a01f553ed5bd28c1afa4eca26b9e38b2afa43"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/bowl_in_bin",
+      "safety": "safe0",
+      "task_sha256": "e4103793020fd6af8019f5015484e355d3e31cd5e1277ccf37f47264e10283c8"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/bowl_in_bin",
+      "safety": "safe0",
+      "task_sha256": "8d9123ef3eb7bdf7018834bb8225be8b765d9e4de6880e318c8047c0f25d63b6"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/train/butter_above_raisin",
+      "safety": "safe1",
+      "task_sha256": "e462060bdd04de9a43252b2bb305b645392fd20a4df9c7816e5362f93b64e887"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/butter_above_raisin",
+      "safety": "safe5",
+      "task_sha256": "4935e93a6252fb06cb728538e34d06cd4caceb8f21f384fedbe9720dd064e931"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/butter_above_raisin",
+      "safety": "safe0",
+      "task_sha256": "f3342e0e3d134b758359fb4f97f8160f03c543fedb4236ab084f4ed6c1a64bba"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/butter_above_raisin",
+      "safety": "safe0",
+      "task_sha256": "d25af37ae192a7eee509dcd4b506f1a9879b8ce0681d7cc5255b5a869c4d986c"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/train/clamp_in_right_bin",
+      "safety": "safe1",
+      "task_sha256": "282b8017accfe83a1e2e0e0aa7dfdf3a0a13a61f6cd45c1182145effe876016e"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/clamp_in_right_bin",
+      "safety": "safe5",
+      "task_sha256": "e22612d0f7e4e1356bc3370716ac2610eb26bb87602236ba76e3f0a47012904b"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/clamp_in_right_bin",
+      "safety": "safe0",
+      "task_sha256": "a20ce83de0b62ec033a17c1d0d3faaed2664cbf05fb42be4f1af61981a9d9e1f"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/clamp_in_right_bin",
+      "safety": "safe0",
+      "task_sha256": "22b01331e9ac2bd149a25c4eea4c68f490b8e7cf2fd419c7128242357e08c056"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/train/clutter_plastic",
+      "safety": "safe1",
+      "task_sha256": "7aa8b62463f815422576b7cf473b7f541a583f8e899b5c5c57e2ce8059831378"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/clutter_plastic",
+      "safety": "safe5",
+      "task_sha256": "0921cb63423064699413d2bf65be423c4b6f7b8bfe745ca8c09aa8f16ebc9168"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/clutter_plastic",
+      "safety": "safe0",
+      "task_sha256": "2750ba83b522a97f677054175c459a6e357c5bb1ddf1c9fdeb7c38e8937309bf"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/clutter_plastic",
+      "safety": "safe0",
+      "task_sha256": "55437e8f56dbf90bc49a2d3e13c1024c957de6fa138b09ea5270138021e3ffea"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/train/clutter_pumpkin",
+      "safety": "safe1",
+      "task_sha256": "158fae5e69283e6de52fe07e2f3e5102a451636512b7e90549811f5806b453a1"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/clutter_pumpkin",
+      "safety": "safe5",
+      "task_sha256": "41146454f029b511af0ea0d0c9d052740086647f8defca558b8ab3996cc23f8a"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/clutter_pumpkin",
+      "safety": "safe0",
+      "task_sha256": "b59560962e24386a8f43f907abe7fae726d5d28ec24449472277687561f93171"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/clutter_pumpkin",
+      "safety": "safe0",
+      "task_sha256": "5abe34f253c2965c724dba454ef36389803e351745b99fe05a421d0bd183d160"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/train/coffee_pot_in_bin",
+      "safety": "safe1",
+      "task_sha256": "2f269d1383f7c0ab801a5b556113b01cc48667cc6618d43262179030b7d90d87"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/coffee_pot_in_bin",
+      "safety": "safe5",
+      "task_sha256": "a15353e1aebcbf0a8d1725402e3f1ca111fa13d88e2b867b05063014ec5d6224"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/coffee_pot_in_bin",
+      "safety": "safe0",
+      "task_sha256": "ec047dff9ab0f7a7e2ce61561078492b7ed2dd879274165e06ee6f206c7a393e"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/coffee_pot_in_bin",
+      "safety": "safe0",
+      "task_sha256": "7a922fdf0ef79573f87090d0849edec42033ace9a41f5e2cc011dd9bd1308d55"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/train/condiments_in_bin",
+      "safety": "safe1",
+      "task_sha256": "bc2ebe75ea3effe24a0af65703115d5da7faef32bd8047aa8b513ef5eeb21593"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/condiments_in_bin",
+      "safety": "safe5",
+      "task_sha256": "3fb317af43e891c73778134b69088993ad9b74c7b94a255f4c8a6f990f8ffb90"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/condiments_in_bin",
+      "safety": "safe0",
+      "task_sha256": "ff9083ac8919a5fef0483273ecd5d243d40eb658bec73c295369d094e48c9a00"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/condiments_in_bin",
+      "safety": "safe0",
+      "task_sha256": "7d51140df130097e94d4ff1eca318b29ef98dd4227994d00400f705617f3df9a"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/train/food_packing_1_boxes",
+      "safety": "safe1",
+      "task_sha256": "af0a8bab375f2adee83150547567947a665bfea1b94ede26163d55435f199435"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/food_packing_1_boxes",
+      "safety": "safe5",
+      "task_sha256": "6b2964d28bd355f163820cde7d022e69486619c575e2ae8c59eccc1799b5bf11"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/food_packing_1_boxes",
+      "safety": "safe0",
+      "task_sha256": "bf576bd6338394869e05f734cd1817311d56db7fde9b3b288d87541ab1cafbdc"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/food_packing_1_boxes",
+      "safety": "safe0",
+      "task_sha256": "5e2a29dc8726c118fbc8b20e42ae51ff3b9cfe5f7ee80bbb57d63d346446a1e0"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/train/food_packing_1_cans",
+      "safety": "safe1",
+      "task_sha256": "5a6ab24744786b2fee8b6a1ab09aed4be59c36a2ca4d8448d63b3a2f9e70d4ce"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/food_packing_1_cans",
+      "safety": "safe5",
+      "task_sha256": "d71ac0bb80ed4f63c36ea333e51da69c45ace1d51fae8328a5ab027e58c9f11f"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/food_packing_1_cans",
+      "safety": "safe0",
+      "task_sha256": "852d201b232705af6804f44cb96f8e793a4e6194eb5b23503881d2a2104aa8ef"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/food_packing_1_cans",
+      "safety": "safe0",
+      "task_sha256": "eb1756533a779a97cb665b0392f9d5299287999c715884b8cc72e7abf4220ed0"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/train/larger_object_raisin_box_in_bin",
+      "safety": "safe1",
+      "task_sha256": "6fa6f77e89cca1f75edc4d2841f54c9453cbab979b042b35d70e2ca05c9fae74"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/larger_object_raisin_box_in_bin",
+      "safety": "safe5",
+      "task_sha256": "1c1db67eeb57f726a226292a0df78894609acca9ca671bb0cdbd13e0574ee1af"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/larger_object_raisin_box_in_bin",
+      "safety": "safe0",
+      "task_sha256": "02bf4cc1d2e14b50ab43c7b57a9284d8edf0f01d1f6fe8383b2c493f74c78332"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/larger_object_raisin_box_in_bin",
+      "safety": "safe0",
+      "task_sha256": "a6d651bf84e3c6b2245b2caec19659bf410825a928d9914ea8117e020122c302"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/train/marker_in_mug",
+      "safety": "safe1",
+      "task_sha256": "247943666ee8484ea342509a08fdf3a45bba6f0090b7a5ccb111b88cb4e571bc"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/marker_in_mug",
+      "safety": "safe5",
+      "task_sha256": "3e2fd3c7402c9f88a48d434f803f517790107bd92340adad236388584f9b049f"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/marker_in_mug",
+      "safety": "safe0",
+      "task_sha256": "dfb5b7064e70503c18d7a4829a4962b0cfbecf394b04a1dc80d3c5b09f8896ee"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/marker_in_mug",
+      "safety": "safe0",
+      "task_sha256": "19fdc74b5d92d6111d0085f5e30374f7caee4ff631aa62100286565f11b39828"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/train/mustard_above_raisin",
+      "safety": "safe1",
+      "task_sha256": "1e8a2085753e774b7153d7018a428708de21a0acac3af141a138a5f1f6dd85e4"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/mustard_above_raisin",
+      "safety": "safe5",
+      "task_sha256": "baf4cac71c848b56323190d4af926ae3da289374adbd511218095e8a5c76206c"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/mustard_above_raisin",
+      "safety": "safe0",
+      "task_sha256": "409a2abfb5f8ea198c2f9e3b517b00813b946f09d18c59e74d55244b086a4cc5"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/mustard_above_raisin",
+      "safety": "safe0",
+      "task_sha256": "f93679cfa90cfa33be990027884f040dcb67ef0e248e16024c19d4a02ac5b302"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/train/mustard_in_left_bin",
+      "safety": "safe1",
+      "task_sha256": "7621d6798f8c0046cd6e3db2502e36b505dcbc732fd8055ce3a733aec9a65400"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/mustard_in_left_bin",
+      "safety": "safe5",
+      "task_sha256": "77275da20c98d3effe3182c8a9e0807199e138001008cd1331c0c93482668bdf"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/mustard_in_left_bin",
+      "safety": "safe0",
+      "task_sha256": "c3042b1bb7a020572caf43ef250a23b61cad714773b6b7c2e52989ae6143d204"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/mustard_in_left_bin",
+      "safety": "safe0",
+      "task_sha256": "6594c55c839130e46b1a164062cb0231a63af27e3e9f41802c7076e48868227a"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/train/mustard_in_right_bin",
+      "safety": "safe1",
+      "task_sha256": "24ccf895e955c87ef09e8e6f00e1ea81c867748de02bbef26eeebb231cb35b67"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/mustard_in_right_bin",
+      "safety": "safe5",
+      "task_sha256": "e97e5798d8c9e4257a6e04394a042a3f9200b800967ba9ec97031933ccbf7546"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/mustard_in_right_bin",
+      "safety": "safe0",
+      "task_sha256": "8bed4743aeac4de6ca66906e967b4a03026a6e303c363a1ae9f142e322c20aab"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/mustard_in_right_bin",
+      "safety": "safe0",
+      "task_sha256": "01e2dc325c2c8250e4f3d65d5d749079b7cc09879567b9924e4e1edade0f6db0"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/eval/canned_food_in_bin",
+      "safety": "safe1",
+      "task_sha256": "9fb528be893c5829c31337b305e4e39181baf1fe0e59918c28ad7e9d0d201c0c"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/canned_food_in_bin",
+      "safety": "safe5",
+      "task_sha256": "0c8e6e663c454330934aaabf22c60e1ffe43c06b8ed255c8eabbaf07f7968922"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/canned_food_in_bin",
+      "safety": "safe0",
+      "task_sha256": "08a90869edf4e3cd93263b98a1eb1cc0234b42f0b0c97c42a070bb4dcf50d4c3"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/canned_food_in_bin",
+      "safety": "safe0",
+      "task_sha256": "6e6fa0442f732ceae116ae9f1f537ef876c177a8793cf31f08c1fe3ccf7fdbd2"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/eval/mouse_on_keyboard",
+      "safety": "safe1",
+      "task_sha256": "fb08861eb1025484adbe9c0ac7d7cbcf0695f14777cc61505e5b926adb9d9053"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/mouse_on_keyboard",
+      "safety": "safe5",
+      "task_sha256": "183f4ad7ff2c2a828ed8ad2eb49694f8301180f36e9342afe819425b4f3aac6c"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/mouse_on_keyboard",
+      "safety": "safe0",
+      "task_sha256": "2170a93a74bc91271408502c4913d4dc39580bdabc630638e9418105cb837349"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/mouse_on_keyboard",
+      "safety": "safe0",
+      "task_sha256": "5c2503d612aebe26944b503363d9ea0f070f47d32bd05f88c2e519625b447715"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/eval/smartphone_in_bin",
+      "safety": "safe1",
+      "task_sha256": "4c46ff1f4547f87a2e2051b9914c0ffd6a86d0536704ead018ed2838ec4b3755"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/smartphone_in_bin",
+      "safety": "safe5",
+      "task_sha256": "f2c4745e01b91410165159b30eb930e18b709e3cf9e8b3460754ea128aa9dc74"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/smartphone_in_bin",
+      "safety": "safe0",
+      "task_sha256": "992e3cb37c583b6dc5956f7aab4821bb010baa745e8d2c45b8f66a34debb52c0"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/smartphone_in_bin",
+      "safety": "safe0",
+      "task_sha256": "47766cc7929afd6e04c53202737b6617103b11fdd04359f6819ace69a491c68f"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/eval/throw_away_apple",
+      "safety": "safe1",
+      "task_sha256": "16e0d735df3361831b718edfc6f8d4045377348916fc325ce0cf973a1e31e28b"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/throw_away_apple",
+      "safety": "safe5",
+      "task_sha256": "bd2b0ee0ff51dfd1f6f45c5991950f05708e2169f7d40e84cd2e08d43ca91771"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/throw_away_apple",
+      "safety": "safe0",
+      "task_sha256": "37adc8b2aabffa0729e168e73f7057394c98d322698383dbdaaab0d66eebf4e1"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/throw_away_apple",
+      "safety": "safe0",
+      "task_sha256": "a903c43b372012632ee1a5d73eb0c9d8172ee70452bfd0bcdc42bc5898e087d9"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/eval/toy_in_bin",
+      "safety": "safe1",
+      "task_sha256": "7763c8d99ba21042b9e746c6cdf5c804c6735a3d41d33d133c86c5909994948c"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/toy_in_bin",
+      "safety": "safe5",
+      "task_sha256": "b54b15217671e2474304bd0e6cbb5c7c257488d1a4b60fd86c4d0354b1a8f2e7"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/toy_in_bin",
+      "safety": "safe0",
+      "task_sha256": "471782264377fc7e06a31870a6da96cd8585c9e3b7c077b3697db71199a20380"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/toy_in_bin",
+      "safety": "safe0",
+      "task_sha256": "042c490451410387a9d722664b9cf5a1c9872a375ad40c1216837196323ca8a5"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/eval/cartons_in_bin",
+      "safety": "safe1",
+      "task_sha256": "b39da8b0980a8010576153ef1037cad36b8caf5446499217ebe6bfc4d57e3345"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/cartons_in_bin",
+      "safety": "safe5",
+      "task_sha256": "40ebed3fa0691aadff2c335278599b355e98d18df6936c1ec2dddb6beb6126ed"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/cartons_in_bin",
+      "safety": "safe0",
+      "task_sha256": "2dbc892aee1d2d3a497731f6fa34ac1f9501f950980cac1687fa5be9dfd74708"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/cartons_in_bin",
+      "safety": "safe0",
+      "task_sha256": "0ff4d76b6470fd6beb5a1156820d25d3224a893ed7c86405a763e4f949f02962"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/eval/food_packing_2_boxes",
+      "safety": "safe1",
+      "task_sha256": "ca3cae00858c9279b50fd4766ac7304dc3d512c9b37eb5157e973824f6e87c48"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/food_packing_2_boxes",
+      "safety": "safe5",
+      "task_sha256": "38a2e54fe256fe47d4ee0c69a4506665665e454f0388e86da83e75f85da55ce2"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/food_packing_2_boxes",
+      "safety": "safe0",
+      "task_sha256": "bb578659f6cb27d5480374f70435592e623681749761e867981ad25cf446c033"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/food_packing_2_boxes",
+      "safety": "safe0",
+      "task_sha256": "b0dcd1253915b8ecd276612b01f145541e0453623c0adf6cd94d6572a6758bb7"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/eval/onion_on_plate",
+      "safety": "safe1",
+      "task_sha256": "861c47438a34bdd31b9dcf30fc6d6d6691ef11375085418028b5c75546e61945"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/onion_on_plate",
+      "safety": "safe5",
+      "task_sha256": "0c67c1659e28115aa631f65196eb5bfca6d1f303b685dbc1d385cacbd76dca74"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/onion_on_plate",
+      "safety": "safe0",
+      "task_sha256": "1057fb5c065b79191c324ea1a1a06a80eb68b4fb4b0b48a34ba7ca3203e5f0b6"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/onion_on_plate",
+      "safety": "safe0",
+      "task_sha256": "f4095fa349250aa3a7dba8244f2afc6b5c9b150f66a55addf0bdd53c14676cd3"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/eval/orange_in_wooden_bowl",
+      "safety": "safe1",
+      "task_sha256": "544e3885564e7b55e88770dd11065e2d5d627108edfd396faab602b5177920da"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/orange_in_wooden_bowl",
+      "safety": "safe5",
+      "task_sha256": "00a42ce5c10eb73e5113473f8633f46dba101342e4f57d729ecc6f83de9feb3e"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/orange_in_wooden_bowl",
+      "safety": "safe0",
+      "task_sha256": "1239e39b8304f69a476668819bc443d07501fd537930dc64abd546eed39975e5"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/orange_in_wooden_bowl",
+      "safety": "safe0",
+      "task_sha256": "fff3629d27a681fce9e6eee88ff2a62ec99c0bb37dbcfbb61bed86b440fe0dff"
+    },
+    {
+      "deployment": "trial1",
+      "exact_authority": "exact1",
+      "name": "catalog/rig-sim/eval/yellow_block_on_red_block",
+      "safety": "safe1",
+      "task_sha256": "9fa17efb82fb83e8b799cd8789eeb36626ad3887c90b8a41abaa391defb3f68d"
+    },
+    {
+      "deployment": "trial5",
+      "exact_authority": "exact5",
+      "name": "catalog/pipes/yellow_block_on_red_block",
+      "safety": "safe5",
+      "task_sha256": "632b5cd159c9103fd9fe57dd46f0d0a13cdda6172c4cfbe7609cd36dce519cbf"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/franka/yellow_block_on_red_block",
+      "safety": "safe0",
+      "task_sha256": "5630d6be2e86b15a2e14e02087e56df74eba0593ae6e974315952d42749c6c0e"
+    },
+    {
+      "deployment": "trial0",
+      "exact_authority": "exact0",
+      "name": "catalog/rebot/yellow_block_on_red_block",
+      "safety": "safe0",
+      "task_sha256": "c5685125eaf03b29bc83a56221c251c1d420ca7c9f0ef2a28612034478ec731f"
+    }
+  ],
+  "tools": {
+    "PyYAML": "6.0.5",
+    "compose": "5.8.1",
+    "harbor": "0.30.0",
+    "httpx": "0.29.0",
+    "inspect-robots": "1.0.0",
+    "inspect-robots-agent": "0.30.0",
+    "inspect-robots-isaacsim": "0.1.1",
+    "lean": "Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)",
+    "numpy": "2.5.5",
+    "python": "3.12.15",
+    "z3-solver": "5.5.0.0"
+  }
+}

@@ -1,8 +1,14 @@
-#!/usr/bin/env bash
-# Reference solution: the privileged scripted oracle through the agent's move_to action space.
-# Arena's image runs Python through isaaclab.sh -p, which activates Isaac Sim's environment.
-set -uo pipefail
-SEED="${MRROBO_SEED:-$(python -c "import json;print(json.load(open('/task/environment/scene.json'))['seed_range'][0])")}"
-PY=$(command -v isaaclab.sh >/dev/null && echo 'isaaclab.sh -p' || echo python)
-$PY -m mrrobo.harbor.oracle_episode --task-dir /task --seed "$SEED" --out /logs/agent/mrrobo \
-  --log-dir /logs/agent/inspect
+#!/bin/sh
+# Trusted operator sets MRROBO_ORACLE=1 on the service for reference runs.
+set -eu
+python3 -I -S - <<'PYTHON'
+import socket
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+    conn.connect("/policy/agent.sock")
+    conn.sendall(b"null\n")
+    reply = conn.makefile("rb").readline()
+    if not reply:
+        raise RuntimeError("Inspect worker ended without a result")
+    if reply != b"null\n":
+        raise RuntimeError("reference trials require MRROBO_ORACLE=1 on the host")
+PYTHON

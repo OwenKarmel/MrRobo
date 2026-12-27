@@ -23,8 +23,8 @@ Acceptance (the oracle solving every task on 10 of 10 seeds) is a separate GPU s
 from __future__ import annotations
 
 import itertools
-import re
 import json
+import re
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -34,6 +34,7 @@ from typing import Any
 import yaml
 
 from mrrobo.embodiments.scene_spec import Goal, SceneSpec
+from mrrobo.harbor.droid_tasks import write_environment
 
 TEMPLATES = Path(__file__).parent / "templates"
 _ASSET_SUFFIX = re.compile(r"(_\d+)?_(ycb|hope|hot3d|objaverse|vomp|fruits_veggies|handal)?_?robolab$")
@@ -145,13 +146,8 @@ def write_task(spec: SceneSpec, out: Path, image: str) -> Path:
         "image": image,
     }
     (task_dir / "instruction.md").write_text(_render("instruction.md", mapping))
-    (task_dir / "task.toml").write_text(_render("task.toml", mapping))
-    (task_dir / "environment" / "Dockerfile").write_text(_render("Dockerfile", mapping))
     (task_dir / "environment" / "scene.json").write_text(spec.to_json())
-    for name, sub in (("solve.sh", "solution"), ("test.sh", "tests")):
-        path = task_dir / sub / name
-        path.write_text(_render(name, mapping))
-        path.chmod(0o755)
+    write_environment(task_dir, image, header=_render("task.toml", mapping), timeout=1800.0)
     return task_dir
 
 

@@ -1,9 +1,7 @@
-"""One LLM-agent episode inside a Harbor task container, run exactly as a training worker runs it.
+"""Standalone episode for a trusted simulator process with network access.
 
-``MrroboAgent`` calls this instead of ``inspect-robots run`` so a Harbor trial and a training
-rollout share one code path: :func:`mrrobo.train.worker.run_episode` (same agent policy, task
-builder, embodiment and outcome scoring). The outcome is written to ``<out>/result.json`` for
-the task's verifier::
+The isolated Harbor tasks use inspect_channel instead. This development
+command uses the direct training worker and writes local results for analysis.
 
     python -m mrrobo.harbor.episode --task-dir /task --seed 0 \
         --base-url http://127.0.0.1:8400/v1 --episode-key harbor/banana_in_bowl-s0-1a2b3c4d \

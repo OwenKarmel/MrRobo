@@ -7,12 +7,41 @@ Arena graph, keeps its joint-position controller, and judges success based on Ar
 episode result. The worker needs Arena with RoboLab and its OpenPI client 
 installed.
 
+## Agent isolation
+
+The [verification report](docs/verification/README.md) covers 158 generated
+task configurations. Review the [Lean proof](docs/verification/All.lean)
+and [task index](docs/verification/All.manifest.json) to see which permissions
+were checked for each configuration.
+
+See the [confinement contract, proofs and deployment conditions](docs/confinement.md)
+before running untrusted policies. Generated Inspect Robots and Rigd Harbor
+tasks separate the guest, simulator and verifier. Lean checks confinement
+for arbitrary histories in the permission model. Z3 checks the corresponding
+interface decisions. The result depends on the trusted runtime and operator
+assumptions in the contract. It does not certify a kernel or physical robot.
+
+Use Harbor 0.30.0 and regenerate any older tasks. Rebuild the simulator image
+from this checkout with the required offline assets. The native OpenPI runner
+and in-process Python policies are for trusted use.
+
 ## Status
 
 Partially implemented: native RoboLab DROID task catalog, 19 DROID tasks for LLM agents in Harbor,
 and SFT + GRPO training of a Qwen3.5-4B agent on them.
 
 To be implemented: custom tasks (EHSBench).
+
+## Bimanual reBot with Rigd
+
+[Rigd](docs/rigd.md) exposes two SocketCAN buses and three V4L2 cameras to arbitrary agent harnesses.
+Use the CPU backend for development and the Isaac backend for simulated tabletop tasks.
+Hardware forwarding and supervised direct mode still require rig validation.
+Run `scripts/rigd-smoke.sh` for an isolated two-bus test or follow the
+[Harbor quickstart](docs/rigd.md#harbor) for a complete CPU trial with a separate verifier.
+
+The [ReBot DROID guide](docs/rebot.md) covers the scripted Inspect Robots oracle and the
+camera and CAN policy for continuous Rigd simulation on all 29 RoboLab tasks.
 
 ## When to use Harbor
 
@@ -21,7 +50,7 @@ Every LLM-agent episode runs the same code (`mrrobo.train.worker.run_episode`), 
 | | Harbor (`harbor run -p harbor/droid ...`) | Direct workers (`mrrobo droid ...`) |
 |---|---|---|
 | Use for | **headline results**, and anything others should reproduce | training, demonstrations, quick checks |
-| Isolation | a fresh container and simulator per trial, scored by the task's verifier | simulators stay open between episodes |
+| Isolation | fresh agent and simulator containers per trial, scored in a separate verifier | simulators stay open between episodes |
 | Speed | slower: every trial starts Isaac Sim | faster |
 
 Quote success rates from Harbor runs, and label numbers from direct workers as such. Compare models on
@@ -71,53 +100,77 @@ inspect-robots run --task mrrobo -T task_dir=<agent task> -T seeds=0 \
 
 ### Harbor tasks
 
-`harbor/droid/` holds 19 of these tasks as Harbor tasks. Each was solved by the scripted oracle
-in Harbor and run with a Qwen3.5-4B agent in Harbor (seed 0); the base model solves none yet. They
-were generated with
+`harbor/droid/` contains 19 generated Inspect Robots tasks for rootless Podman.
+The host runs Harbor and any model adapter. The worker runs Isaac and the
+[Inspect policy interpreter](docs/inspect-confinement.md). The guest receives
+a single chat socket at `/policy/agent.sock` and no simulator files, host cache
+mounts, model credentials or network route.
+
+Use Python 3.12, the project package and `harbor==0.30.0` in the same host
+environment. The simulator needs a trusted, locally available Isaac 6.2
+asset tree with the required `Isaac/IsaacLab/Arena`, `Isaac/Props` and
+`Isaac/Materials` files. Supply that directory as the second build context.
+Keep mesh and texture paths intact. Check that all referenced assets are
+available locally. The simulator has no runtime download access.
+For a worker that needs a different CUDA build of PyTorch, supply the
+matching index with the first build's `TORCH_CUDA` argument, for example
+`--build-arg TORCH_CUDA=cu128`.
 
 ```sh
-ARENA_ROOT=<Arena checkout> python -c "from pathlib import Path; from mrrobo.tasks.droid import generate_agent; \
-  generate_agent(Path('<Arena checkout>'), Path('build/droid-agent-tasks'))"
-python -m mrrobo.harbor.droid_tasks build/droid-agent-tasks harbor/droid --rootless-podman \
-  --image localhost/mrrobo-worker:latest --names <task> ...
+uv pip install -e '.[verification,rebot]'
+podman build -f docker/mrrobo-worker.Dockerfile --build-arg ARENA_IMAGE=isaaclab_arena:a72262a0f1 \
+  -t localhost/mrrobo-worker:base .
+podman build -f docker/mrrobo-offline.Dockerfile --network=none \
+  --build-arg WORKER_IMAGE=localhost/mrrobo-worker:base \
+  -t localhost/mrrobo-worker:latest "$ISAAC_ASSETS"
 ```
 
-Each task's `solution/solve.sh` is the scripted oracle (`mrrobo.harbor.oracle_episode`), so
-Harbor's built-in `oracle` agent runs it. Besides the outcome, it writes
-`/logs/agent/mrrobo/agent_view.jsonl`: each oracle move as the equivalent agent tool call, with
-the tool result and next observation message as the LLM agent's own code renders them. Camera
-frames are kept under `/logs/agent/inspect/frames`. The verifier (`tests/test.sh`) scores
-`/logs/agent/mrrobo/result.json`: `reward` is Arena's success, plus the partial-reward terms.
-
-To reproduce the oracle run on a rootless Podman host whose GPUs are exposed through CDI (the
-tasks' `docker-compose.yaml`; regenerate without `--rootless-podman` for Docker):
+Set `MRROBO_GPU` to the allocated CDI device index. For Docker instead of
+Podman, regenerate without `--rootless-podman` and choose the local image
+with `--image`. To generate a separate task tree from the checked-in scenes,
+run the following commands. Add `--rebot` for the [bimanual
+embodiment](docs/rebot.md) with its assets in the worker image.
 
 ```sh
-docker build -f docker/mrrobo-worker.Dockerfile --build-arg ARENA_IMAGE=isaaclab_arena:a72262a0f1 \
-  -t mrrobo-worker:latest .          # add --build-arg TORCH_CUDA=cu128 on drivers older than 580
-export MRROBO_GPU=0 MRROBO_ISAAC_CACHE=$HOME/isaac-cache
-mkdir -p $MRROBO_ISAAC_CACHE/{kit,ov,glcache,computecache,ov-data,layouts}
-harbor run -p harbor/droid -a oracle -e podman --override-gpus 0 --cpus ignore --memory ignore \
-  -n 2 -k 1 -o runs/droid-oracle-harbor/jobs --job-name oracle
+python -m mrrobo.harbor.droid_tasks harbor/droid build/isolated-droid --rootless-podman \
+  --image localhost/mrrobo-worker:latest
+python -m verification build/isolated-droid/banana_in_bowl
 ```
 
-For the LLM agent, serve the model on the host with the policy proxy, then run `MrroboAgent`. Give it
-the call budget the model was trained with (the default is the task's own, 15 per object):
+The [GPU smoke suite](docs/confinement.md#reproduce) can exercise the
+model interface and simulated Rigd without a live policy server.
+
+Run the trusted reference policy by enabling the oracle for this invocation
+only. Harbor executes the guest start script and the private worker runs the
+privileged policy. Keep this option off for agent evaluations.
 
 ```sh
-mrrobo proxy <run config> --adapter <adapter dir>      # leave out --adapter for the base model
-harbor run -p harbor/droid -a mrrobo.harbor.agent:MrroboAgent -e podman --override-gpus 0 \
-  --cpus ignore --memory ignore -n 2 -k 1 -o runs/headline/jobs --job-name <model>-s10000 \
+MRROBO_ORACLE=1 harbor run -p harbor/droid -a oracle -e podman --force-build \
+  --ek auto_mounting=false --override-gpus 0 --cpus ignore --memory ignore \
+  -n 1 -k 1 -o runs/droid-oracle-harbor/jobs
+```
+
+For a model evaluation, serve the policy proxy on the host and use the trusted
+Harbor adapter. Set the URL to the run config's proxy port.
+
+```sh
+# In a separate terminal, start the proxy with the desired run configuration.
+mrrobo proxy "$RUN_CONFIG" --adapter "$ADAPTER_DIR"
+
+harbor run -p harbor/droid -a mrrobo.harbor.agent:MrroboAgent -e podman --force-build \
+  --ek auto_mounting=false --override-gpus 0 --cpus ignore --memory ignore \
+  -n 1 -k 1 -o runs/headline/jobs \
   --ae MRROBO_BASE_URL=http://127.0.0.1:8400/v1 --ae MRROBO_SEED=10000 \
   --ae MRROBO_CALL_BUDGET=50 --ae MRROBO_MIN_ENV_STEPS=2000
 ```
 
-`MRROBO_BASE_URL` must use the run config's `proxy_port`. One `harbor run` covers one seed; repeat it
-with other `MRROBO_SEED` values. `mrrobo.harbor.agent` lists the other settings.
-
-A seed fixes the object layout. Layouts are solved 25 seeds at a time and saved, by default under
-`~/.cache/mrrobo/layouts` for direct workers and `$MRROBO_ISAAC_CACHE/layouts` for Harbor. Set
-`MRROBO_LAYOUT_CACHE` to one directory for both so they use the same scenes.
+Repeat with other seeds as needed. The worker keeps layouts private to the
+trial. The verifier reads `/inspect-export/result.json`. Harbor stores the
+export under the trial's `artifacts/inspect-export/` directory on the host.
+A Franka oracle run also includes `agent_view.jsonl` with tool calls and
+`inspect/` with the Inspect log and camera frames. Treat these records as
+private. The headline `reward` is binary success. Additional fields report
+partial credit and policy usage.
 
 ### Training
 

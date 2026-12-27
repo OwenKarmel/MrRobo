@@ -1,0 +1,57 @@
+# After RoboLab's StackYellowOnRedTask, which Arena has not ported. Same format as Arena's robolab/tasks/*.yaml;
+# external_yaml is relative to that directory.
+env_name: yellow_block_on_red_block
+external_yaml:
+- ../robolab_defaults.yaml
+embodiment:
+  id: droid
+  registry_name: droid_abs_joint_pos
+  params: {}
+background:
+  id: table_oak_robolab
+  registry_name: table_oak_robolab
+  params: {}
+objects:
+- id: yellow_block
+  registry_name: yellow_block_basic_robolab
+  params: {}
+- id: red_block
+  registry_name: red_block_basic_robolab
+  params: {}
+- id: green_block
+  registry_name: green_block_basic_robolab
+  params: {}
+- id: blue_block
+  registry_name: blue_block_basic_robolab
+  params: {}
+relations:
+- kind: is_anchor
+  subject: table_oak_robolab
+  reference: null
+  params: {}
+- kind: 'on'
+  subject: yellow_block
+  reference: table_oak_robolab
+  params: {}
+- kind: 'on'
+  subject: red_block
+  reference: table_oak_robolab
+  params: {}
+- kind: 'on'
+  subject: green_block
+  reference: table_oak_robolab
+  params: {}
+- kind: 'on'
+  subject: blue_block
+  reference: table_oak_robolab
+  params: {}
+task:
+  composition: atomic
+  description: Stack the yellow block on the red block
+  subtasks:
+  - kind: PickAndPlaceTask
+    params:
+      pick_up_object: yellow_block
+      destination_location: red_block
+      background_scene: table_oak_robolab
+      episode_length_s: 60.0

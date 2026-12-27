@@ -1,8 +1,8 @@
 """Simulator worker: polls the proxy for jobs and runs each as one inspect-robots episode.
 
 Runs inside the Arena runtime (``mrrobo-worker`` image or the Arena venv), pinned to one GPU by
-the launcher. The agent policy is the unmodified inspect-robots agent; its API key is the
-episode key, which is how the proxy files every turn under the right episode.
+the launcher. The policy uses Inspect Robots' conversation loop with MrRobo's public
+observation and tool filter. Only the trusted proxy receives the episode key.
 
     python -m mrrobo.train.worker --proxy http://127.0.0.1:8400 --worker-id g0w1
 """
@@ -27,28 +27,38 @@ from mrrobo.embodiments.scene_spec import SceneSpec
 from mrrobo.reward import outcomes_from_eval_log
 
 logger = logging.getLogger("mrrobo.worker")
-KEY_ENV = "MRROBO_EPISODE_KEY"
 
 
-def make_agent(proxy: str, episode_key: str, agent: dict[str, Any], spec: SceneSpec | None = None) -> Any:
-    """The unmodified LLM agent, or with ``agent["teacher"]`` the scripted oracle driving it
+def _teacher(agent: dict[str, Any], transport: httpx.BaseTransport | None) -> bool:
+    enabled = agent.get("teacher", False)
+    if type(enabled) is not bool or (enabled and transport is not None):
+        raise ValueError("teacher must be a boolean and cannot be enabled on an isolated transport")
+    return enabled
+
+
+def make_agent(
+    proxy: str, episode_key: str, agent: dict[str, Any], spec: SceneSpec | None = None,
+    *, transport: httpx.BaseTransport | None = None,
+) -> Any:
+    """The model policy, or with ``agent["teacher"]`` the scripted oracle driving Inspect
     (:mod:`mrrobo.train.teacher`), which needs ``spec``; ``agent["teacher_options"]`` are its
     :class:`~mrrobo.train.teacher.TeacherOptions`."""
-    from inspect_robots_agent import LLMAgentPolicy
+    from mrrobo.train.inspect_policy import KEY_ENV, ModelPolicy
 
-    kwargs: dict[str, Any] = {}
-    cls: Any = LLMAgentPolicy
-    if agent.get("teacher"):
+    kwargs: dict[str, Any] = {"transport": transport}
+    cls: Any = ModelPolicy
+    if _teacher(agent, transport):
         from mrrobo.train.teacher import teacher_policy_class
 
-        assert spec is not None, "a teacher agent needs the task's scene spec"
+        if spec is None:
+            raise ValueError("a teacher agent needs the task's scene spec")
         cls, kwargs = teacher_policy_class(), {"spec": spec, "teacher_options": agent.get("teacher_options")}
     return cls(
         **kwargs,
         model="mrrobo",
         base_url=f"{proxy.rstrip('/')}/v1",
         api_key_env=KEY_ENV,
-        env={KEY_ENV: episode_key},
+        env={KEY_ENV: episode_key if transport is None else ""},
         max_llm_calls=int(agent.get("max_tool_calls", 15)),
         temperature=float(agent.get("temperature", 1.0)),
         image_horizon=agent.get("image_horizon"),
@@ -68,7 +78,10 @@ def episode_view(mode: str | None, task: str, seed: int) -> dict[str, Any] | Non
     return {"mode": mode or "nominal", "seed": key}
 
 
-def run_episode(embodiment: Any, job: dict[str, Any], proxy: str, log_root: Path) -> dict[str, Any]:
+def run_episode(
+    embodiment: Any, job: dict[str, Any], proxy: str, log_root: Path,
+    *, transport: httpx.BaseTransport | None = None,
+) -> dict[str, Any]:
     from inspect_robots import eval as inspect_eval
 
     from mrrobo.tasks.inspect_task import build_task
@@ -86,12 +99,12 @@ def run_episode(embodiment: Any, job: dict[str, Any], proxy: str, log_root: Path
     embodiment.set_scene(spec)
     embodiment.view = episode_view(params.get("view"), spec.task_name, int(job["seed"]))
     # The teacher reads the privileged planning snapshot (computed lazily, only when read).
-    embodiment.privileged = bool(job.get("agent", {}).get("teacher"))
+    embodiment.privileged = _teacher(params, transport)
     task = build_task(spec, [int(job["seed"])])
     agent = {**job.get("agent", {}), "max_tool_calls": spec.max_tool_calls}
     if agent.get("teacher_options") is not None:  # the teacher's deliberate misses follow the episode seed
         agent["teacher_options"] = {**agent["teacher_options"], "seed": int(job["seed"])}
-    policy = make_agent(proxy, job["episode_key"], agent, spec)
+    policy = make_agent(proxy, job["episode_key"], agent, spec, transport=transport)
     embodiment.prelude = getattr(policy, "start_pose", None)
     log_dir = log_root / job["episode_key"].replace("/", "__")
     logs = inspect_eval(

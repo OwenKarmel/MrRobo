@@ -37,6 +37,13 @@ To be implemented: custom tasks (EHSBench).
 [Rigd](docs/rigd.md) exposes two SocketCAN buses and three V4L2 cameras to arbitrary agent harnesses.
 Use the CPU backend for development and the Isaac backend for simulated tabletop tasks.
 Hardware forwarding and supervised direct mode still require rig validation.
+Run `mrrobo` to open the [operator terminal](docs/rigd.md#operator-terminal).
+Use `mrrobo --graphics` for inline photos in Kitty. Press **D** to preview the bench cameras and check CAN. **U** opens a confirmation for down links.
+Press **B** to choose simulation or physical hardware for Rigd or Inspect Robots.
+Press **M** to [connect a model](docs/rigd.md#model-profiles) using Gemini or ChatGPT sign-in, an API key or a local endpoint.
+Use **T** to browse tasks. Both physical backends share a catalog. Press **A** to add or **E** to edit, then **Ctrl+S** to save. Both simulation pickers are read-only.
+[Inspect Robots · Physical ReBot](docs/rigd.md#inspect-robots-on-the-physical-rebot)
+uses Docker Compose, the two bench arms, three C270 cameras and an operator grade.
 Run `scripts/rigd-smoke.sh` for an isolated two-bus test or follow the
 [Harbor quickstart](docs/rigd.md#harbor) for a complete CPU trial with a separate verifier.
 

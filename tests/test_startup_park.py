@@ -210,6 +210,7 @@ def test_operator_park_after_agent_disabled_away_from_rest(server, cancel):
     enabled = set()
     for n in range(4000):
         t = 125 + n * 0.003
+        ep.cameras.last_frame.update(dict.fromkeys(ep.cameras.ready, time.monotonic()))
         ep.advance(t)
         assert g.phase != "running"
         assert not g.termination

@@ -10,7 +10,7 @@ from PIL import Image
 ir = pytest.importorskip("inspect_robots")
 pytest.importorskip("inspect_robots_agent")
 
-from mrrobo.harbor import backends, console
+from mrrobo.harbor import backends, console, physical_prompt
 from mrrobo.harbor.inspect_real import InspectServer
 from mrrobo.harbor.physical_tasks import PROMPTS, initialize, inspect_scene
 from mrrobo.rebot.physical import (
@@ -22,7 +22,7 @@ from mrrobo.rebot.physical import (
 )
 from mrrobo.rigd.geometry import BenchLayout, Layout
 from mrrobo.rigd.limits import simulation_pose
-from mrrobo.rigd.protocol import ENABLE, MIT
+from mrrobo.rigd.protocol import ENABLE, MIT, Feedback
 from mrrobo.train.worker import make_agent
 
 TASK = backends.INSPECT_ROOT / "banana_in_bowl"
@@ -143,8 +143,12 @@ def test_guarded_control(tmp_path, stop):
         peer.send(TARGET.pack(1, 0.2, *values[1:]))
         server.control(ep, 0.02)
         assert buses.send.call_count == 7
-        for i in range(1, 8):
-            ep.guard.motors[0, i].state.mode = 2
+        # Wait for the entire arm to acknowledge ENABLE before sending MIT.
+        for i, position in enumerate(values[:6], 1):
+            ep.guard.observe((0, i), Feedback(position, mode=2), 0.025)
+        server.control(ep, 0.025)
+        assert buses.send.call_count == 7
+        ep.guard.observe((0, 7), Feedback(values[6], mode=2), 0.029)
         server.control(ep, 0.03)
         frames = [c.args for c in buses.send.call_args_list]
         assert all(real and b == 0 for real, b, f in frames)
@@ -225,7 +229,11 @@ def test_console_round_trip(monkeypatch, physical):
     initialize(physical.parent)
     custom = physical.parent / "my-task"
     assert inspect_scene(custom).instruction == "Test edit"
-    assert dict(console.preview(custom, [])[1])["Task"].startswith("Test edit")
+    rig = dict(console.preview(custom, [])[1])
+    label = f"Physical Rigd prompt v{physical_prompt.VERSION}"
+    assert rig[label] == physical_prompt.render("Test edit")
+    inspect = dict(console.preview(custom, [], "inspect-real")[1])
+    assert inspect["Physical task"] == "Test edit"
     assert any("1 / 4" in line and "Physical ReBot" in line for line in lines)
     assert "Isaac simulation" in [line for line in lines if "INPUTS" in line][-1]
 

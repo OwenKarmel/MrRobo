@@ -228,7 +228,7 @@ def _simulate(pipe, layout, task, seed, urdf, cameras, droid_scene=None):
                     guard.protective_hold = False
                     break
             images = list(sim.render(sim.snapshot(guard))) if render else []
-            pipe.send((sim.time, sim.success, [m.state for m in guard.motors.values()], images))
+            pipe.send((sim.time, sim.success, [m.state for m in guard.motors.values()], images, guard.termination))
     finally:
         sim.close()
 
@@ -271,12 +271,16 @@ class Simulator:
     def receive(self, guard, cameras, now):
         if not self.pipe.poll(10):
             raise TimeoutError("Isaac failed to return the final physics state")
-        self.time, self.success, states, images = self.pipe.recv()
+        self.time, self.success, states, images, termination = self.pipe.recv()
+        if termination:
+            details = dict(termination)
+            details.pop("time")
+            guard.trip(details.pop("reason"), now, **details)
         for key, state in zip(guard.motors, states, strict=True):
             # ENABLE/STOP can arrive while this physics batch is in flight.
             # The bus owner has already acknowledged the new drive mode.
             state.mode = 2 if guard.motors[key].enabled else 0
-            guard.observe(key, state, now)
+            guard.observe(key, state, self.time)
         if images:
             cameras.jobs.put_nowait(images)
         self.busy = False

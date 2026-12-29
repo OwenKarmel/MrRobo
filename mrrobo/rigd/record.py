@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from mcap.writer import CompressionType, Writer
 
-from .protocol import MIT, MODELS, SIGNATURE, STATUS, Control, Feedback
+from .protocol import AUTO_STATUS, MIT, MODELS, SIGNATURE, STATUS, Control, Feedback
 
 
 def canonical(data):
@@ -87,7 +87,7 @@ class Recorder:
                         data = {"type": f.kind, "id": f.id, "data": f.data.hex(), "motor": i}
                         if i in MODELS and f.kind == MIT and not reply:
                             data.update(Control.decode(f)._asdict())
-                        elif i in MODELS and f.kind == STATUS and reply and not f.data.startswith(SIGNATURE):
+                        elif i in MODELS and f.kind in (STATUS, AUTO_STATUS) and reply and not f.data.startswith(SIGNATURE):
                             data.update(asdict(Feedback.decode(f)))
                         elif f.kind in (17, 18):
                             data.update(index=int.from_bytes(f.data[:2], "little"), value=f.data[4:].hex())

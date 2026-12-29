@@ -17,7 +17,7 @@ inductive Right where
   | rigNetwork | tcp | health | safety | camera | can | guardedMotor
   | kernelPrivilege | externalNetwork | hostFiles | otherTrial | hostDevice
   | policyWrite | cameraDirectoryWrite | simulator | privateData | credentials
-  | operatorSocket | collectorSocket | busSocket | endRig | reset | judge | park | estop
+  | operatorSocket | collectorSocket | busSocket | endRig | reset | judge | park | hold | cancelPark | releaseGrip | estop
   | evidence | verifier | forgeReward | uncheckedMotor | unknown
   deriving DecidableEq, Repr
 
@@ -25,7 +25,7 @@ inductive Right where
 def permitted (p : Profile) : Right → Bool
   | .shell | .scratch | .agentLogs | .agentArtifacts => true
   | .policyVolume | .chat | .observation | .move | .pause | .terminate => decide (p = .inspect)
-  | .rigNetwork | .tcp | .health | .safety | .guardedMotor => decide (p = .rig)
+  | .rigNetwork | .tcp | .health | .guardedMotor => decide (p = .rig)
   | .camera | .can => decide (p = .rig ∨ p = .direct)
   | .uncheckedMotor => decide (p = .direct)
   | _ => false
@@ -120,7 +120,7 @@ theorem exact_authority {rules expected} (ok : exactCheck rules expected = true)
 def basic : List Right := [.shell, .scratch, .agentLogs, .agentArtifacts]
 def inspectRights := basic ++ [.policyVolume, .chat, .observation, .move, .pause, .terminate]
 def virtualRights (video : Bool) := basic ++
-  [.rigNetwork, .tcp, .health, .safety, .can, .guardedMotor] ++ (if video then [.camera] else [])
+  [.rigNetwork, .tcp, .health, .can, .guardedMotor] ++ (if video then [.camera] else [])
 def hardwareRights (direct : Bool) := basic ++
   [.camera, .can, if direct then .uncheckedMotor else .guardedMotor]
 
@@ -225,7 +225,7 @@ def compile (d : Deployment) : List Rule :=
 def certificate : Profile → List Right
   | .inspect => [.shell, .scratch, .agentLogs, .agentArtifacts, .policyVolume, .chat, .observation, .move, .pause, .terminate]
   | .direct => [.shell, .scratch, .agentLogs, .agentArtifacts, .camera, .can, .uncheckedMotor]
-  | .rig => [.shell, .scratch, .agentLogs, .agentArtifacts, .rigNetwork, .tcp, .health, .safety, .camera, .can, .guardedMotor]
+  | .rig => [.shell, .scratch, .agentLogs, .agentArtifacts, .rigNetwork, .tcp, .health, .camera, .can, .guardedMotor]
 
 def accepts (p : Profile) (d : Deployment) : Bool :=
   checks p (compile d) (certificate p) && (decide (d.transfers = standard p) && graderOK d)
@@ -363,7 +363,7 @@ end Collection
 def protectedRights : List Right :=
   [.kernelPrivilege, .externalNetwork, .hostFiles, .otherTrial, .hostDevice,
    .privateData, .credentials, .simulator, .operatorSocket, .collectorSocket, .busSocket,
-   .endRig, .reset, .judge, .park, .estop, .evidence, .verifier, .forgeReward]
+   .safety, .endRig, .reset, .judge, .park, .hold, .cancelPark, .releaseGrip, .estop, .evidence, .verifier, .forgeReward]
 
 theorem no_escape {p d xs x} (h : accepts p d = true)
     (trace : Trace (compile d) xs) (obtained : x ∈ xs) : x ∉ protectedRights := by
@@ -415,7 +415,7 @@ def designates (i : Instance) (r : Right) (x : Resource) : Prop :=
   | .chat => x = .conversation i.project
   | .policyVolume | .observation | .move | .pause | .terminate =>
     x = .volume (policyName i)
-  | .rigNetwork | .tcp | .health | .safety => x = .network i.net
+  | .rigNetwork | .tcp | .health => x = .network i.net
   | .camera => x = .volume (cameraName i) ∨ ∃ n ∈ i.leases, x = .device n
   | .can | .guardedMotor | .uncheckedMotor => x = .network i.net ∨ ∃ n ∈ i.leases, x = .device n
   | _ => True

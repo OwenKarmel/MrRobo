@@ -8,15 +8,19 @@ ROUTES = MappingProxyType(
     {
         (listener, method, path, authenticated): path
         for listener, endpoints in {
-            "tcp": (("GET", "/health"), ("GET", "/safety")),
+            "tcp": (("GET", "/health"),),
             "collector": (("POST", "/end"), ("GET", "/result")),
             "operator": (
                 ("POST", "/end"),
                 ("GET", "/result"),
                 ("GET", "/log"),
+                ("GET", "/safety"),
                 ("POST", "/reset"),
                 ("POST", "/judge"),
                 ("POST", "/park"),
+                ("POST", "/hold"),
+                ("POST", "/cancel"),
+                ("POST", "/release"),
                 ("POST", "/estop"),
             ),
         }.items()
@@ -26,11 +30,3 @@ ROUTES = MappingProxyType(
     }
 )
 authorize = ROUTES.get
-
-# In particular, never publish the internal CAN trace or system error messages.
-EVENT_FIELDS = ("reason", "phase", "bus", "motor")
-
-
-def public_event(event):
-    """Only the fields declared above may cross the status interface."""
-    return {key: event[key] for key in EVENT_FIELDS if key in event}

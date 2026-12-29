@@ -1,1 +1,7 @@
-../mrrobo/rigd/rebot_b601_rs_bimanual.json
+{
+  "calibrated": false,
+  "red_team_passed": false,
+  "bases": [[0, 0.30, 0], [0, -0.30, 0]],
+  "yaw": [0, 0],
+  "rest": [0, 0, 0, 0, 0, 0, 0]
+}

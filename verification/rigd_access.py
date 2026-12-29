@@ -6,49 +6,11 @@ the disjunction of key/value equalities below. This includes arbitrary unknown
 strings without enumerating a sample of URLs.
 """
 
-from itertools import product
 from types import MappingProxyType
 
-from z3 import (
-    And,
-    Array,
-    Bool,
-    DeclareSort,
-    Or,
-    Solver,
-    Strings,
-    StringSort,
-    StringVal,
-    sat,
-    unsat,
-)
+from z3 import And, Bool, Or, Solver, Strings, sat, unsat
 
-from mrrobo.rigd.access import EVENT_FIELDS, ROUTES, authorize, public_event
-
-
-def _events():
-    fields = ("reason", "phase", "bus", "motor")
-    if set(EVENT_FIELDS) != set(fields):
-        raise AssertionError("unexpected /safety event projection")
-    payloads = Array("event", StringSort(), DeclareSort("EventValue"))
-
-    class Event:
-        def __contains__(self, key):
-            # Unrecognized keys are present too, with arbitrary private data.
-            return key not in fields or key in present
-
-        def __getitem__(self, key):
-            return payloads[StringVal(key)]
-
-    for mask in product((False, True), repeat=len(fields)):
-        present = {key for key, visible in zip(fields, mask, strict=True) if visible}
-        result = public_event(Event())
-        if type(result) is not dict or set(result) != present:
-            raise AssertionError("unexpected public safety fields")
-        solver = Solver()
-        solver.add(Or(*[result[k] != payloads[StringVal(k)] for k in present]))
-        if solver.check() != unsat:
-            raise AssertionError("unexpected public safety value")
+from mrrobo.rigd.access import ROUTES, authorize
 
 
 def verify():
@@ -70,12 +32,13 @@ def verify():
 
     # Specify the intended authority independently of the route table. A
     # successful request must also dispatch to exactly its canonical target.
-    public = And(listener == "tcp", method == "GET", Or(path == "/health", path == "/safety"))
+    public = And(listener == "tcp", method == "GET", path == "/health")
     collect = Or(And(method == "POST", path == "/end"), And(method == "GET", path == "/result"))
     private = Or(
         collect,
-        And(method == "GET", path == "/log"),
-        And(method == "POST", Or(path == "/judge", path == "/reset", path == "/park", path == "/estop")),
+        And(method == "GET", Or(path == "/log", path == "/safety")),
+        And(method == "POST", Or(path == "/judge", path == "/reset", path == "/park", path == "/hold",
+                                 path == "/cancel", path == "/release", path == "/estop")),
     )
     contract = And(
         command == path,
@@ -90,8 +53,7 @@ def verify():
     status = solver.check()
     if status != unsat:
         raise AssertionError(f"Rigd dispatch mismatch: {status} {solver.model() if status == sat else ''}")
-    _events()
-    print("Rigd dispatch and public event counterexamples: UNSAT")
+    print("Rigd dispatch counterexamples: UNSAT")
 
 
 if __name__ == "__main__":

@@ -24,11 +24,12 @@ class _LocalConnection(HTTPConnection):
         self.sock.connect(os.fspath(self.address))
 
 
-def local_request(address, method, path, data=None, token=None):
+def local_request(address, method, path, data=None, token=None, *, timeout=35):
     """Connect directly to a pathname socket. Never follow redirects or use HTTP proxies."""
     headers = {} if token is None else {"Authorization": "Bearer " + token}
     body = json.dumps(data).encode() if data is not None else None
     connection = _LocalConnection(address)
+    connection.timeout = timeout
     try:
         connection.request(method, path, body, headers)
         with connection.getresponse() as response:

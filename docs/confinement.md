@@ -20,7 +20,7 @@ administrator token.
 | --- | --- |
 | All | Private workspace, ordinary container facilities, agent logs and an untrusted artifact bundle. |
 | Inspect Robots, Franka or ReBot | A request and response stream through `/policy/agent.sock`. Public camera pixels, end-effector state, task instruction, control descriptions, conversation, timing and step feedback. Requests to move, hold or finish the current trial. |
-| Rigd fake and simulated | Virtual CAN, the guarded motor interface, camera streams or dedicated V4L2 devices when configured, and read-only health and safety status on the guest's loopback interface. |
+| Rigd fake and simulated | Virtual CAN, the guarded motor interface, camera streams or dedicated V4L2 devices when configured, and read-only readiness status on the guest's loopback interface. |
 | Rigd real | Two assigned virtual CAN peers to the guarded bridge and three assigned video devices. The operator and collector stay outside the guest network. |
 | Rigd direct | The same digital boundary, with direct access to the assigned motor bus through a supervised gateway. This profile permits **unscreened motor payloads** within four identifier classes. The guarded command theorem does not apply. |
 

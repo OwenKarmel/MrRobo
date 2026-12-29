@@ -42,7 +42,8 @@ def manifest(root: Path, proof: str, tasks: list[dict]) -> str:
     tools["compose"] = subprocess.check_output([*compose, "version", "--short"], text=True).strip()
     sources = [
         "mrrobo", "verification", "pyproject.toml", "lean-toolchain",
-        "scripts/rigd-trial.sh", "scripts/rigd-real.sh", "docker/mrrobo-worker.Dockerfile",
+        "scripts/rigd-trial.sh", "scripts/rigd-real.sh", "scripts/rigd-tools/docker", "docker/mrrobo-worker.Dockerfile",
+        "docker/inspect-physical.yaml", "docker/inspect-physical.Dockerfile",
         "docker/mrrobo-offline.Dockerfile", ".dockerignore", "docs/confinement.md",
         "docs/inspect-confinement.md", "docs/rigd-can.md", "docs/rigd.md",
     ]

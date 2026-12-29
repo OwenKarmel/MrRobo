@@ -41,6 +41,8 @@ EXAMPLE = {
     "RIG_TRIAL": "fresh",
     "RIG_LOG": "/private/episodes",
     "RIG_COLLECT_DIR": "/private/collect",
+    "MRROBO_WORKER_UID": "1000",
+    "MRROBO_WORKER_GID": "1001",
     "RIG_ADMIN_TOKEN": "operator-only",
     "RIG_HMAC_KEY": "operator-only",
     "HARBOR_VERSION": "0.30.0",
@@ -49,7 +51,7 @@ EXAMPLE = {
 OPERATIONS = {
     "/health": "health", "/safety": "safety", "/end": "endRig", "/park": "park",
     "/estop": "estop", "/judge": "judge", "/result": "evidence", "/log": "privateData",
-    "/reset": "reset",
+    "/reset": "reset", "/hold": "hold", "/cancel": "cancelPark", "/release": "releaseGrip",
 }
 TOOL_EFFECTS = {"move_to": "move", "sleep": "pause", "done": "terminate", "give_up": "terminate"}
 
@@ -234,7 +236,10 @@ def extract(mode: str, task: Task, project: dict, grade: dict) -> Deployment:
     check_services(mode, task.paths.environment_dir, main, worker, judge, EXAMPLE)
     video = "native" if main.get("devices") else "streams" if virtual and main.get("volumes") else "none"
     check = task.config.environment.healthcheck
-    require(check and check.command == f"python3 -I -S /opt/preflight.py {mode} {video}",
+    expected = f"python3 -I -S /opt/preflight.py {mode} {video}"
+    if mode == "rig-real":
+        expected += " && rm -f /opt/ready.sh && rm /opt/preflight.py"
+    require(check and check.command == expected,
             "unexpected guest preflight")
     require(main["build"] == {"context": str(task.paths.environment_dir), "dockerfile": "Dockerfile"}
             and judge["build"] == {"context": str(task.paths.tests_dir), "dockerfile": "Dockerfile"},

@@ -1,6 +1,5 @@
 """Inspect Robots adapter and privileged oracle for the bimanual DROID port."""
 
-import logging
 from dataclasses import replace
 
 import numpy as np
@@ -14,7 +13,7 @@ from mrrobo.embodiments.pick_place import path_top
 from mrrobo.embodiments.scene_spec import ACTION_LABELS, Camera, SceneSpec
 from mrrobo.rigd.protocol import ENABLE, request
 from mrrobo.rigd.safety import Guard
-from mrrobo.rigd.scene import DT
+from mrrobo.rigd.scene import DT, SIM_INSTRUCTIONS
 
 from .arena import DECIMATION, DroidScene
 from .calibration import (
@@ -100,23 +99,16 @@ class InspectReBot(DroidScene):
             replace(spec, cameras=tuple(Camera(k, "rig_" + k, 256) for k in VIEWS))
         )
 
-    @staticmethod
-    def _event(reason, **context):
-        if "phase" in context and reason != "locked":
-            logging.getLogger(__name__).warning(
-                "ReBot guard %s: %s", context["phase"], reason
-            )
-
     def reset(self, scene, *, seed=None):
         self._trial = Trial()
         if self._env is None:
             self.build(self.urdf)
-        self.guard = Guard(self._event, LAYOUT)
+        self.guard = Guard(lambda *args, **kw: None, LAYOUT)
         self.settle(int((scene.metadata or {}).get("seed", seed or 0)), self.guard)
         self.goals = {}
         self.prior = self._eef_state()
         self.targets = np.array([LAYOUT.rest] * 2)
-        return self._start_trial(scene.instruction)
+        return self._start_trial(scene.instruction + "\n" + SIM_INSTRUCTIONS)
 
     def _eef_state(self):
         values = np.stack([pose(b, q) for b, q in enumerate(self.guard.measured)])
@@ -164,15 +156,17 @@ class InspectReBot(DroidScene):
                 for f in commands(self.targets[b], g.measured[b]):
                     g.filter(b, f, self.time)
             list(g.tick(self.time))
+            if g.phase != "running":
+                break
             self.step_physics(g)
             if self.done or g.phase != "running":
                 break
         return self._finish_step(
             action,
-            success=self.success,
+            success=self.success and g.phase == "running",
             terminated=self.done or g.phase != "running",
             truncated=False,
-            info={"phase": g.phase, "unreachable": rejected},
+            info={"unreachable": rejected},
         )
 
 

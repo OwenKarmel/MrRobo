@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 SCAN, MIT, STATUS, ENABLE, STOP, READ, WRITE, FAULT = 0, 1, 2, 3, 4, 17, 18, 21
+AUTO_STATUS = 24  # Periodic RobStride status uses the same fields as a command reply.
 MODE = 0x7005
 VERSION = b"\0\xc4" + bytes(6)
 SIGNATURE = b"\0\xc4V"

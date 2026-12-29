@@ -10,7 +10,27 @@ from functools import lru_cache
 
 import numpy as np
 
-LIMITS = ((-2.75, 2.75), (0.05, 3.09), (0.05, 3.09), (-1.52, 1.52), (-1.52, 1.52), (-3.09, 3.09), (0, 1.0))
+# Recorded b601rs calibration. J2/J3 drive targets stay 0.02 rad off the stops.
+MOTOR_LIMITS = (
+    (-2.53, 2.4832),
+    (0.02, 2.96),
+    (0.02, 3.14),
+    (-1.39, 1.5699),
+    (-1.5676, 1.57),
+    (-1.5595, 1.57),
+    (0.0, 4.71),
+)
+OFFSETS = (-0.0468, 0.0, 0.0, -0.0001, 0.0024, 0.0105)
+# Simulated jaw commands span the permitted travel in normalized units.
+LIMITS = tuple(
+    (round(lo - o, 6), round(hi - o, 6)) for (lo, hi), o in zip(MOTOR_LIMITS, OFFSETS)
+) + ((0.0, 1.0),)
+
+ZERO_REST = (0.0,) * 7
+# Recorded B601-RS closed-jaw sensor deadband. Command limits stay unchanged.
+CLOSED_DEADBAND = 0.1
+
+
 ORIGINS = (
     (-0.00034283, -0.00098683, 0.075),
     (0.020343, 0.027237, 0.07),
@@ -23,13 +43,12 @@ ORIGINS = (
 
 
 @dataclass(frozen=True)
-class Layout:
+class BenchLayout:
+    """Base transforms and supported motor rest for a physical pair."""
+
     bases: tuple = ((0, 0.30, 0), (0, -0.30, 0))
     yaw: tuple = (0, 0)
-    rest: tuple = (0, 1.55, 1.1, -0.2, 0, 0, 0.8)
-    low: tuple = (0.02, -0.62, 0.07)
-    high: tuple = (0.62, 0.62, 0.64)
-    radii: tuple = (0.04, 0.035, 0.035, 0.03, 0.025, 0.06)
+    rest: tuple = ZERO_REST
 
     @lru_cache(maxsize=64)
     def points(self, bus, angles):
@@ -49,8 +68,21 @@ class Layout:
                 x, z = tuple(-v for v in z), x
             angle = angles[j] if j == 1 else -angles[j]
             c, s = math.cos(angle), math.sin(angle)
-            x, y = tuple(c * u + s * v for u, v in zip(x, y)), tuple(c * v - s * u for u, v in zip(x, y))
+            x, y = (
+                tuple(c * u + s * v for u, v in zip(x, y)),
+                tuple(c * v - s * u for u, v in zip(x, y)),
+            )
         return tuple(points)
+
+
+@dataclass(frozen=True)
+class Layout(BenchLayout):
+    """Simulated table with workspace and link geometry."""
+
+    rest: tuple = (0, 1.55, 1.1, -0.2, 0, 0, 0.8)
+    low: tuple = (0.02, -0.62, 0.07)
+    high: tuple = (0.62, 0.62, 0.64)
+    radii: tuple = (0.04, 0.035, 0.035, 0.03, 0.025, 0.06)
 
     def table_collision(self, link, a, b, radius):
         return min(a[2], b[2]) < radius
@@ -69,14 +101,21 @@ class Layout:
                     return "table"
                 for c, d, t in links[: max(0, j - 2 if j == 5 else j - 1)] + arms:
                     if overlaps(a, b, c, d, r + t):
-                        return "self collision" if (c, d, t) not in arms else "arm collision"
+                        return (
+                            "self collision"
+                            if (c, d, t) not in arms
+                            else "arm collision"
+                        )
             arms.extend(links)
         return None
 
 
 def overlaps(a, b, c, d, r):
     for i in range(3):
-        if min(a[i], b[i]) > max(c[i], d[i]) + r or min(c[i], d[i]) > max(a[i], b[i]) + r:
+        if (
+            min(a[i], b[i]) > max(c[i], d[i]) + r
+            or min(c[i], d[i]) > max(a[i], b[i]) + r
+        ):
             return False
     # Quadratic on the unit square. Test the interior minimum and all four edges.
     a, b, c, d = map(np.asarray, (a, b, c, d))
@@ -86,7 +125,12 @@ def overlaps(a, b, c, d, r):
     def clip(x):
         return min(1, max(0, x))
 
-    pairs = [(0, clip(E / C)), (1, clip((E + B) / C)), (clip(-D / A), 0), (clip((B - D) / A), 1)]
+    pairs = [
+        (0, clip(E / C)),
+        (1, clip((E + B) / C)),
+        (clip(-D / A), 0),
+        (clip((B - D) / A), 1),
+    ]
     det = A * C - B * B
     if det > 1e-16:
         s, t = (B * E - C * D) / det, (A * E - B * D) / det

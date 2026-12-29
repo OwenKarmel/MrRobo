@@ -15,30 +15,30 @@ OPEN = 0.98
 SHUT = 0.025
 
 
-def pose(bus, q):
-    pts = LAYOUT.points(bus, tuple(q[:6]))
+def pose(bus, q, *, layout=LAYOUT):
+    pts = layout.points(bus, tuple(q[:6]))
     tcp = np.asarray(pts[-1]) + (np.subtract(pts[-2], pts[-1]) * (PAD / 0.16621))
-    yaw = LAYOUT.yaw[bus] - q[0] - pi / 2 + q[5]
+    yaw = layout.yaw[bus] - q[0] - pi / 2 + q[5]
     return np.array([*tcp, (yaw + pi) % (2 * pi) - pi, float(q[6] < 0.76)])
 
 
 def equivalent(angle, previous):
     return min(
-        (angle + k * pi for k in range(-4, 5) if abs(angle + k * pi) < 3.03),
+        (angle + k * pi for k in range(-4, 5) if LIMITS[5][0] + 0.015 <= angle + k * pi <= LIMITS[5][1] - 0.015),
         key=lambda v: abs(v - previous),
     )
 
 
-def inverse(bus, target, previous):
+def inverse(bus, target, previous, *, layout=LAYOUT):
     """Solve shoulder, elbow and wrist in the radial plane. Tilt only at long reach."""
     x, y, z, heading, closed = target
-    bx, by, bz = LAYOUT.bases[bus]
-    yaw = LAYOUT.yaw[bus]
+    bx, by, bz = layout.bases[bus]
+    yaw = layout.yaw[bus]
     dx = x - bx + 0.00034283 * cos(yaw) - 0.00098683 * sin(yaw)
     dy = y - by + 0.00034283 * sin(yaw) + 0.00098683 * cos(yaw)
     radius = hypot(dx, dy)
     phi = atan2(dy, dx) - math.asin(min(1.0, 0.000987 / max(0.001, radius)))
-    swivel = LAYOUT.yaw[bus] - phi
+    swivel = layout.yaw[bus] - phi
     roll = equivalent(heading - phi + pi / 2, previous[5])
     forearm = hypot(0.228, 0.072746)
     tool = 0.087 + 0.0365 + 0.16621 - PAD
@@ -119,10 +119,13 @@ def gravity(q, payload=0.0):
     )
 
 
-def commands(goal, measured, payload=0.0):
+def commands(goal, measured, payload=0.0, *, real=False):
     """MIT frames for a bounded impedance servo, with compliant jaw contact."""
+    from mrrobo.rigd.limits import simulation_pose
+
+    joints = simulation_pose(measured) if real else measured
     for i, (target, current, torque) in enumerate(
-        zip(goal, measured, gravity(measured, payload)), 1
+        zip(goal, measured, gravity(joints, payload)), 1
     ):
         kp, kd = (145.0, 7.8) if i <= 3 else (48.0, 2.4)
         if i == 7:

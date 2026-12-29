@@ -30,7 +30,7 @@ host addresses or requesting other registers must adapt. The real bridge's
 own preflight path alone may send reads of `7005` and `7019` with host `FC`.
 Neither request contents nor a reply select this path.
 
-The default wire gate accepts the entire MIT payload range for valid addresses.
+The physical wire gate accepts all 16-bit MIT position codes. Simulation checks joint bounds.
 With `--motion-limits`, the independent [wire specification](../verification/rigd_can.py)
 fixes the integer intervals for every motor. The runtime derives them from joint limits
 and the codec, using velocity ±1.05 and the existing caps on kp, kd and

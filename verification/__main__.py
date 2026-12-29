@@ -12,6 +12,7 @@ from mrrobo.embodiments.scene_spec import SceneSpec
 from mrrobo.harbor.agentic_tasks import generate
 from mrrobo.harbor.droid_tasks import harborize
 from mrrobo.harbor.isolation import require
+from mrrobo.harbor.physical_tasks import PROMPTS
 from mrrobo.rigd.scene import TASKS
 from mrrobo.tasks.generate import write_task
 from verification import inspect_confinement, rigd_access, rigd_can
@@ -38,7 +39,7 @@ def matrix(out: Path):
     yield harborize(scene, out / "docker", "mrrobo-worker:latest")
     yield harborize(scene, out / "rebot", "mrrobo-worker:latest", True, rebot=True)
     for variant in ("rig-fake", "rig-sim", "rig-real", "rig-direct"):
-        for task in TASKS:
+        for task in (PROMPTS if variant in ("rig-real", "rig-direct") else TASKS):
             directory = out / variant / task
             generate(directory, variant, task)
             yield directory

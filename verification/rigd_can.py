@@ -14,39 +14,59 @@ from mrrobo.rigd.wire import wire_allowed
 # Frozen wire-code limits in motor order. The implementation computes its
 # bounds via the codec and geometry. This specification imports neither.
 POSITIONS = (
-    (25596, 39938),
-    (32897, 40824),
-    (32897, 40824),
-    (28804, 36730),
-    (28804, 36730),
-    (24710, 40824),
-    (32767, 35375),
+    (
+        (26292, 39364),
+        (32819, 40485),
+        (32819, 40955),
+        (29143, 36861),
+        (28673, 36855),
+        (28673, 36833),
+        (32767, 35375),
+    ),
+    ((0, 65535),) * 7,  # Full physical position field.
 )
 # Velocity, proportional gain, derivative gain, feed-forward torque.
 RS06 = ((32079, 33455), (0, 1966), (0, 5243), (24575, 40959))
 RS00 = ((31724, 33810), (0, 6554), (0, 39321), (25746, 39788))
-READABLE = (0x3016, 0x3017, 0x302C, 0x7005, 0x700B, 0x7017, 0x7018, 0x7019, 0x701B, 0x701C, 0x7029)
+READABLE = (
+    0x3016,
+    0x3017,
+    0x302C,
+    0x7005,
+    0x700B,
+    0x7017,
+    0x7018,
+    0x7019,
+    0x701B,
+    0x701C,
+    0x7029,
+)
 
 
 def _little_endian(payload):
     return z3.Concat(*(z3.Extract(i + 7, i, payload) for i in range(0, 64, 8)))
 
 
-def _spec(bus, ident, size, payload, motion_limits):
+def _spec(bus, ident, size, payload, motion_limits, real):
     motor = z3.Extract(7, 0, ident)
     prefix = z3.Extract(31, 8, ident)
     fields = [z3.Extract(i + 15, i, payload) for i in (48, 32, 16, 0)]
     fields.append(z3.Extract(23, 8, ident))
     controls = []
-    for number, position in enumerate(POSITIONS, 1):
+    for number, position in enumerate(POSITIONS[real], 1):
         limits = (position, *(RS06 if number <= 3 else RS00))
         controls.append(
             z3.And(
                 motor == number,
-                *(z3.And(z3.UGE(v, lo), z3.ULE(v, hi)) for v, (lo, hi) in zip(fields, limits, strict=True)),
+                *(
+                    z3.And(z3.UGE(v, lo), z3.ULE(v, hi))
+                    for v, (lo, hi) in list(zip(fields, limits, strict=True))[
+                        : 5 if motion_limits else 1
+                    ]
+                ),
             )
         )
-    mit = z3.And(z3.Extract(31, 24, ident) == 1, z3.Or(*controls) if motion_limits else True)
+    mit = z3.And(z3.Extract(31, 24, ident) == 1, z3.Or(*controls))
 
     def command(op):
         return z3.Or(*(prefix == (op << 16) + host for host in (0xFD, 0xFE, 0xFF)))
@@ -85,11 +105,19 @@ def verify_direct(script):
     """
     lines = [line.strip() for line in script.splitlines()]
     commands = [line for line in lines if "cangw" in line]
-    if len(commands) != 3 or commands[:2] != ["cangw -L >/dev/null", 'cangw -A -s "$phy" -d "rigvx$i"']:
+    if len(commands) != 3 or commands[:2] != [
+        "cangw -L >/dev/null",
+        'cangw -A -s "$phy" -d "rigvx$i"',
+    ]:
         raise ValueError("unrecognized direct gateway commands")
     index = lines.index(commands[-1])
-    loop = re.fullmatch(r"for type in ([0-9A-F]{2}(?: [0-9A-F]{2})*); do", lines[index - 1])
-    rule = re.fullmatch(r'cangw -A -s "rigvx\$i" -d "\$phy" -f "\$\{type\}000000:([0-9A-F]{8})"', commands[-1])
+    loop = re.fullmatch(
+        r"for type in ([0-9A-F]{2}(?: [0-9A-F]{2})*); do", lines[index - 1]
+    )
+    rule = re.fullmatch(
+        r'cangw -A -s "rigvx\$i" -d "\$phy" -f "\$\{type\}000000:([0-9A-F]{8})"',
+        commands[-1],
+    )
     if loop is None or rule is None or lines[index + 1] != "done":
         raise ValueError("unrecognized direct gateway filter")
     ids = [int(t, 16) << 24 for t in loop[1].split()]
@@ -109,7 +137,9 @@ def verify_direct(script):
 
 
 def verify():
-    verify_direct((Path(__file__).resolve().parents[1] / "scripts/rigd-real.sh").read_text())
+    verify_direct(
+        (Path(__file__).resolve().parents[1] / "scripts/rigd-real.sh").read_text()
+    )
     if CAN.format != "=IB3x8s":
         raise ValueError("the classic CAN frame layout changed")
     bus, size = z3.Ints("bus size")
@@ -118,12 +148,15 @@ def verify():
     real = z3.Bool("real")
     # An extra zero sign bit gives Python's nonnegative shifts/comparisons.
     inputs = (bus, z3.ZeroExt(1, ident), size, z3.ZeroExt(1, payload))
-    for motion_limits in (False, True):
-        normal = wire_allowed(*inputs, real=real, motion_limits=motion_limits)
-        normal_spec, probe_spec = _spec(bus, ident, size, payload, motion_limits)
-        _prove("ordinary frame language", normal == normal_spec)
+    for device in (False, True):
+        for motion_limits in (False, True):
+            normal = wire_allowed(*inputs, real=device, motion_limits=motion_limits)
+            normal_spec, probe_spec = _spec(
+                bus, ident, size, payload, motion_limits, device
+            )
+            _prove("ordinary frame language", normal == normal_spec)
     # The default language includes all motion frames from both profiles.
-    normal = wire_allowed(*inputs, real=real)
+    normal = z3.If(real, wire_allowed(*inputs, real=True), wire_allowed(*inputs))
     probe = wire_allowed(*inputs, probe=True, real=real)
     _prove("owner probe language", probe == z3.And(real, probe_spec))
     _prove("disjoint addresses for parameter requests", z3.Not(z3.And(normal, probe)))
@@ -133,7 +166,9 @@ def verify():
     attempted, owner_probe = z3.Bools("attempted owner_probe")
     emitted = z3.And(attempted, z3.If(owner_probe, probe, normal))
     packed = ident | EFF  # Frame.pack
-    canonical = z3.And(z3.Extract(31, 29, packed) == 4, packed & 0x1FFFFFFF == ident, size == 8)
+    canonical = z3.And(
+        z3.Extract(31, 29, packed) == 4, packed & 0x1FFFFFFF == ident, size == 8
+    )
     _prove("extended classic data frame", z3.Implies(emitted, canonical))
 
     # Induction for an arbitrary 16-bit parameter register. Project only
@@ -156,8 +191,13 @@ def verify():
         return z3.Or(value == initial, z3.And(index == 0x7005, value == 0))
 
     _prove("initial parameter state", invariant(initial))
-    _prove("parameter integrity after every prefix", z3.Implies(invariant(current), invariant(following)))
-    print("Rigd CAN proved guarded commands, probes, flags and parameter integrity, plus direct identifier masks.")
+    _prove(
+        "parameter integrity after every prefix",
+        z3.Implies(invariant(current), invariant(following)),
+    )
+    print(
+        "Rigd CAN proved guarded commands, probes, flags and parameter integrity, plus direct identifier masks."
+    )
 
 
 if __name__ == "__main__":

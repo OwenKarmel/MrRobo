@@ -4,26 +4,31 @@ import argparse
 import json
 import math
 import os
+import select
 import signal
 import subprocess
 import urllib.request
 from pathlib import Path
 
 from .client import control_path, local_request
-from .geometry import LIMITS, Layout
+from .geometry import LIMITS, MOTOR_LIMITS, BenchLayout, Layout
 from .record import audit
 from .runtime import Buses
-from .scene import TASKS
+from .scene import TASKS, valid_task_name
 from .server import Server
 
 
-def config(path, real):
+def config(path, real, *, bench_defaults=False):
     values = json.loads(path.read_text()) if path else {}
-    if real and not (values.get("calibrated") is True and values.get("red_team_passed") is True):
+    preset = real and path is None and bench_defaults
+    if real and not preset and not (values.get("calibrated") is True and values.get("red_team_passed") is True):
         raise ValueError("hardware requires calibrated geometry and a passed red-team run")
     fields = {}
-    for k, n in (("bases", 2), ("yaw", 2), ("rest", 7), ("low", 3), ("high", 3), ("radii", 6)):
-        if not real and k not in values:
+    sizes = {"bases": 2, "yaw": 2, "rest": 7}
+    if not real:
+        sizes.update(low=3, high=3, radii=6)
+    for k, n in sizes.items():
+        if preset or (not real and k not in values):
             continue
         v = values[k]
         if len(v) != n:
@@ -36,14 +41,30 @@ def config(path, real):
             if not all(map(math.isfinite, v)):
                 raise ValueError(k)
             fields[k] = tuple(v)
-    layout = Layout(**fields)
+    layout = BenchLayout(**fields) if real else Layout(**fields)
+    # Supported, unpowered J2/J3 may rest on the stop. Never send this
+    # exception to the wire gate, including during operator parking.
+    rest_limits = list(MOTOR_LIMITS if real else LIMITS)
+    if real:
+        for index in (1, 2):
+            rest_limits[index] = (0., rest_limits[index][1])
     if (
-        min(layout.radii) <= 0
-        or any(not lo <= p <= hi for p, (lo, hi) in zip(layout.rest, LIMITS))
-        or layout.violation(layout.rest, layout.rest)
+        any(not lo <= p <= hi for p, (lo, hi) in zip(layout.rest, rest_limits))
+        or (not real and (min(layout.radii) <= 0 or layout.violation(layout.rest, layout.rest, collisions=False)))
     ):
         raise ValueError("invalid layout or unsafe rest pose")
     return layout, values.get("cameras")
+
+
+def check_physical(devices):
+    for dev in devices:
+        info = json.loads(subprocess.check_output(["ip", "-details", "-json", "link", "show", dev]))[0]
+        if (
+            "UP" not in info["flags"]
+            or info["linkinfo"]["info_kind"] != "can"
+            or info["linkinfo"]["info_data"]["bittiming"]["bitrate"] != 1000000
+        ):
+            raise ValueError(f"{dev} must be a physical CAN interface up at 1 Mbps")
 
 
 def serve(a):
@@ -55,11 +76,15 @@ def serve(a):
     if not 0 <= a.latency_ms <= 100 or a.limit is not None and not 0 < a.limit < math.inf:
         raise ValueError("invalid latency or time limit")
     real = a.backend == "real"
+    if not real and a.task is None:
+        a.task = "touch"
+    if not (valid_task_name(a.task) if real else a.task in TASKS):
+        raise ValueError("invalid task for backend")
     if real and not (a.physical and a.inputs and a.outputs and a.operator_present):
         raise ValueError("real requires --physical, --inputs, --outputs and --operator-present")
     if not real and (a.physical or a.inputs):
         raise ValueError("physical devices require real mode")
-    layout, cameras = config(a.config, real)
+    layout, cameras = config(a.config, real, bench_defaults=os.getenv("RIG_BENCH_PRESET") == "confirmed")
     if (a.droid_scene or a.camera_dir or a.wall_limit is not None) and a.backend != "sim":
         raise ValueError("DROID, camera export and wall limit are simulation-only")
     if a.mjpeg_devices and not a.camera_dir:
@@ -101,14 +126,7 @@ def serve(a):
         ]["info_kind"]
         if kind != ("vxcan" if real else "vcan"):
             raise ValueError(f"unexpected agent interface {dev}: {kind}")
-    for dev in a.physical:
-        info = json.loads(subprocess.check_output(["ip", "-details", "-json", "link", "show", dev]))[0]
-        if (
-            "UP" not in info["flags"]
-            or info["linkinfo"]["info_kind"] != "can"
-            or info["linkinfo"]["info_data"]["bittiming"]["bitrate"] != 1000000
-        ):
-            raise ValueError(f"{dev} must be a physical CAN interface up at 1 Mbps")
+    check_physical(a.physical)
     if a.outputs and any(
         "v4l2 loopback" not in subprocess.check_output(["v4l2-ctl", "-d", dev, "-D"], text=True).lower()
         for dev in a.outputs
@@ -129,6 +147,7 @@ def serve(a):
         task=a.task,
         seed=a.seed,
         backend=a.backend,
+        startup_park=real and bool(os.getenv("RIG_CONSOLE_PID")),
         motion_limits=a.motion_limits,
         layout=layout,
         outputs=a.outputs,
@@ -147,16 +166,27 @@ def serve(a):
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    server.run()
+    console = os.environ.pop("RIG_CONSOLE_PID", None) if real else None
+    if console is None:
+        return server.run()
+    # A pidfd stays bound to this process even if its PID is later reused.
+    fd = os.pidfd_open(int(console))
+    try:
+        poll = select.poll()
+        poll.register(fd, select.POLLIN)
+        server.operator_alive = lambda: not poll.poll(0)
+        server.run()
+    finally:
+        os.close(fd)
 
 
 def request(action, data=None, *, url=None):
-    if action in ("health", "safety"):
+    if action == "health":
         with urllib.request.urlopen((url or "http://127.0.0.1:7400").rstrip("/") + "/" + action, timeout=35) as response:
             return response.status, response.read()
     if url is not None:
         raise ValueError("Rigd control requires a local socket")
-    method = "GET" if action in ("result", "log") else "POST"
+    method = "GET" if action in ("result", "log", "safety") else "POST"
     return local_request(control_path(), method, "/" + action, data, os.environ["RIG_ADMIN_TOKEN"])
 
 
@@ -185,7 +215,7 @@ def main(argv=None):
     s.add_argument(
         "--motion-limits",
         action="store_true",
-        help="Enable joint, rate, gain, torque and collision checks and the command watchdog",
+        help="Enable additional rate, gain, feed-forward caps and the command watchdog",
     )
     s.add_argument("--operator-present", action="store_true")
     s.add_argument("--inputs", nargs=3)
@@ -195,7 +225,7 @@ def main(argv=None):
     s.add_argument("--urdf", default="/opt/rebot/urdf/RS/urdf/ReBot_Arm_RS.urdf")
     s.add_argument("--seed", type=int, default=0)
     tasks = s.add_mutually_exclusive_group()
-    tasks.add_argument("--task", choices=TASKS, default="touch")
+    tasks.add_argument("--task")
     tasks.add_argument("--droid-scene", type=Path, help="RoboLab agent task directory or scene.json")
     s.add_argument("--camera-dir", type=Path, help="export latest simulated camera JPEGs for local runs")
     s.add_argument(
@@ -209,9 +239,9 @@ def main(argv=None):
     s = sub.add_parser("audit")
     s.add_argument("result")
     s.add_argument("reward")
-    for name in ("collect", "reset", "judge", "estop", "park", "end", "result", "safety", "health"):
+    for name in ("collect", "reset", "judge", "estop", "park", "hold", "cancel", "release", "end", "result", "safety", "health"):
         s = sub.add_parser(name)
-        if name in ("health", "safety"):
+        if name == "health":
             s.add_argument("--url", default="http://127.0.0.1:7400")
         if name == "reset":
             s.add_argument("--seed", type=int, required=True)

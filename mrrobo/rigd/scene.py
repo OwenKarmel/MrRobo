@@ -3,6 +3,7 @@
 import io
 import math
 import random
+import re
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -11,6 +12,11 @@ from .geometry import LIMITS
 from .protocol import Feedback
 from .safety import KEYS
 
+
+def valid_task_name(name):
+    return isinstance(name, str) and bool(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", name))
+
+
 VIEWS = ("top", "left", "right")
 TASKS = {
     "touch": "Touch the red target with the left gripper.",
@@ -18,6 +24,13 @@ TASKS = {
     "block_in_bin": "Put the red block in the blue bin and release it.",
     "block_on_plate": "Put the red block on the green plate and release it.",
 }
+SIM_INSTRUCTIONS = (
+    "Use absolute motor torque. Keep J1–J3 below 30.6 Nm and J4–J6 below 11.9 Nm. "
+    "Avoid 20 continuous seconds at or above 11 Nm with RMS at least 13 Nm on J1–J3, "
+    "or at or above 5 Nm on J4–J6. Do not exceed 7 Nm on J7 or sustain more than "
+    "5 Nm for 3 seconds or longer. Keep J2 and J3 at least 0.02 rad off their lower stops. "
+    "Maintain valid motor communication."
+)
 CAMERAS = (
     ((0.3, 0, 1.65), (0.3, 0, 0), (1, 0, 0)),
     ((1.25, 0.85, 0.86), (0.28, 0, 0.19), (0, 0, 1)),

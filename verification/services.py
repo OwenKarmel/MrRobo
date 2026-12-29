@@ -70,6 +70,9 @@ def check_services(mode: str, context: Path, main: dict, worker: dict, judge: di
     require(set(main.get("depends_on", {})) == dependencies, "unexpected service dependencies")
     expected_build = {"context": str(context if inspect else context / "rig"),
                       "dockerfile": "Dockerfile.inspect" if inspect else "Dockerfile"}
+    if hardware:
+        expected_build["args"] = {"COLLECT_UID": env["MRROBO_WORKER_UID"],
+                                  "COLLECT_GID": env["MRROBO_WORKER_GID"]}
     require(worker.get("build") == expected_build and worker.get("entrypoint") is None, "unexpected worker image")
     require(worker.get("cap_drop") == ["ALL"] and worker.get("security_opt") == ["no-new-privileges:true"]
             and not worker.get("cap_add"), "unexpected worker privileges")
@@ -125,5 +128,11 @@ def check_services(mode: str, context: Path, main: dict, worker: dict, judge: di
         if inspect or sim:
             server_devices.append(_CDI)
     require(worker.get("devices", []) == server_devices, "unexpected worker devices")
-    require(worker.get("volumes", []) == server_volumes, "unexpected worker volumes")
+    # Compose 2.40 spells out the existing short-syntax bind default.
+    # Compose 5 omits it. Match the complete mount in either rendering.
+    explicit_defaults = [
+        {**mount, "bind": {"create_host_path": True}} if mount["type"] == "bind" else mount
+        for mount in server_volumes
+    ]
+    require(worker.get("volumes", []) in (server_volumes, explicit_defaults), "unexpected worker volumes")
     require(worker.get("environment", {}) == server_env, "unexpected worker environment")

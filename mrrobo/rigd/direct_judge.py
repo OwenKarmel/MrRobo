@@ -34,7 +34,7 @@ class Judge:
             self.result = {
                 "reward": int(data["success"]),
                 "backend": "direct",
-                "task": os.environ.get("RIG_TASK", "touch"),
+                "task": os.environ["RIG_TASK"],
                 "episode": self.root.name,
                 "seconds": time.monotonic() - self.started,
             }
@@ -50,6 +50,6 @@ if __name__ == "__main__":
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stopped.set())
     http = StatusServer(("127.0.0.1", 7400))
-    http.publish(True, "direct", ())
+    http.publish(True)
     with serving(http, judge, hardware=True):
         stopped.wait()

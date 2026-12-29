@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import ThreadingUnixStreamServer
 
-from .access import authorize, public_event
+from .access import authorize
 from .client import control_path
 from .record import canonical
 
@@ -69,18 +69,16 @@ class StatusServer(ThreadingHTTPServer):
     listener = "tcp"
 
     def __init__(self, address, listener=None):
-        self.publish(False, "starting", ())
+        self.publish(False)
         super().__init__(address, Handler, bind_and_activate=listener is None)
         if listener is not None:
             self.socket.close()
             self.socket = listener
             self.server_name, self.server_port = address
 
-    def publish(self, ready, phase, events):
-        visible = [public_event(event) for event in events]
+    def publish(self, ready):
         self.responses = {
             "/health": (200 if ready else 503, canonical({"ready": ready})),
-            "/safety": (200, canonical({"phase": phase, "events": visible})),
         }
 
     def reply(self, path, body):

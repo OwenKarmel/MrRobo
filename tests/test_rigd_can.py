@@ -136,7 +136,7 @@ def test_fault_report_locks_real_bridge(tmp_path):
     try:
         fault = can.request(can.FAULT, 0xFD, 4, bytes.fromhex("0100000000000000"))
         episode.receive(True, 1, fault.pack(), 0.01)
-        assert episode.guard.phase == "parking"
+        assert episode.guard.phase == "holding"
         assert episode.events[-1]["motor"] == (1, 4)
     finally:
         episode.finish()
@@ -184,3 +184,18 @@ def test_direct_rule_proof_rejects_changed_command_classes():
             verify_direct(original.replace(old, new))
     with pytest.raises(ValueError, match="gateway commands"):
         verify_direct(original + "\ncangw -L\n")
+
+
+def test_periodic_feedback_trips_without_forwarding(tmp_path):
+    episode = Episode(Mock(), tmp_path, backend="real")
+    try:
+        motor = episode.guard.motors[0, 7]
+        motor.enabled = True
+        motor.last_feedback = 0
+        status = can.Feedback(.5, torque=8, mode=2).encode(7, 253)
+        periodic = can.Frame((can.AUTO_STATUS << 24) | (status.id & 0xffffff), status.data)
+        episode.receive(True, 0, periodic.pack(), .01)
+        assert episode.guard.termination["reason"] == "instantaneous torque"
+        episode.buses.send.assert_not_called()
+    finally:
+        episode.finish()

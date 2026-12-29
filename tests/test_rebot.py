@@ -312,7 +312,7 @@ def test_inflight_batch_preserves_acknowledged_enable():
     guard.filter(0, request(ENABLE, 1), 0.01)
     sim = Simulator.__new__(Simulator)
     sim.pipe = SimpleNamespace(
-        poll=lambda _: True, recv=lambda: (0.01, False, states, [])
+        poll=lambda _: True, recv=lambda: (0.01, False, states, [], None)
     )
     sim.receive(guard, None, 0.02)
     assert guard.motors[0, 1].state.mode == 2

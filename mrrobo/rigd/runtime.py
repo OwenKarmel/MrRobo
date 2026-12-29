@@ -12,6 +12,7 @@ import time
 from .cameras import Cameras
 from .geometry import Layout
 from .protocol import (
+    AUTO_STATUS,
     ENABLE,
     FAULT,
     MIT,
@@ -26,7 +27,7 @@ from .protocol import (
     request,
 )
 from .record import Recorder
-from .safety import Guard
+from .safety import STARTUP, Guard
 from .scene import DT, Scene
 from .wire import allowed
 
@@ -69,7 +70,7 @@ class Episode:
         self,
         buses,
         root,
-        task="touch",
+        task=None,
         seed=0,
         backend="fake",
         layout=Layout(),
@@ -82,11 +83,14 @@ class Episode:
         camera_dir=None,
         wall_limit=None,
         mjpeg_devices=False,
+        startup_park=False,
         motion_limits=False,
     ):
         self.buses = buses
         self.backend = backend
         self.real = backend == "real"
+        if task is None:
+            task = "physical" if self.real else "touch"
         self.task = task
         self.seed = seed
         self.limit = limit
@@ -94,6 +98,8 @@ class Episode:
         self.latency = latency
         self.events = collections.deque(maxlen=256)
         self.guard = Guard(self.event, layout, self.real, motion_limits=motion_limits)
+        if self.real and startup_park:
+            self.guard.phase = "preflight"
         self.pending = []
         self.disconnected = set()
         self.trigger = None
@@ -101,6 +107,8 @@ class Episode:
         self.free = [0.0, 0.0]
         self.next_camera = self.next_probe = 0
         self.result = None
+        self.operator_ended = False
+        self.ever_enabled = False
         self.ending = False
         self.ended = False
         self.scene = None if self.real else isaac or Scene(layout, task, seed)
@@ -140,9 +148,13 @@ class Episode:
             f = Frame.unpack(raw)
         except ValueError:
             self.event("malformed CAN", bus=b, raw=raw.hex(), physical=physical)
+            if physical and self.real:
+                self.guard.trip("invalid feedback", now, bus=b)
             return
         if physical:
             self.reply(b, f, now)
+            return
+        if self.guard.phase != "running":
             return
         self.record.put("can", "in", b, f)
         if self.record.error:
@@ -169,6 +181,8 @@ class Episode:
             return
         self.record.put("can", "tx", b, f)
         if self.real:
+            if f.kind == ENABLE:
+                self.ever_enabled = True
             try:
                 self.buses.send(True, b, f)
             except OSError as exc:
@@ -199,8 +213,13 @@ class Episode:
         key = (b, f.source)
         self.trigger = (b, f)
         if self.real and key in self.guard.motors:
-            if f.kind == STATUS and not f.data.startswith(SIGNATURE):
-                self.guard.observe(key, Feedback.decode(f), now)
+            if f.kind == AUTO_STATUS or (f.kind == STATUS and not f.data.startswith(SIGNATURE)):
+                state = Feedback.decode(f)
+                if state.mode == 2:
+                    self.ever_enabled = True
+                if self.guard.phase in ("confirming", "settling"):
+                    self.guard.motors[key].off_confirmed = state.mode == 0 and not state.faults
+                self.guard.observe(key, state, now)
             elif f.kind == FAULT and any(f.data):
                 self.guard.protect(key, "motor fault report", now)
             elif f.kind == READ and f.data[:4] == bytes.fromhex("05700000") and not (f.id & 0xFF0000):
@@ -210,14 +229,14 @@ class Episode:
                     self.guard.trip("unexpected mode", now)
             elif f.kind == READ and f.data[:4] == b"\x19\x70\0\0" and not (f.id & 0xFF0000):
                 p = struct.unpack("<f", f.data[4:])[0]
-                if math.isfinite(p) and not self.guard.motors[key].enabled:
+                if not self.guard.motors[key].enabled:
                     self.guard.observe(key, Feedback(p), now)
         self.trigger = None
         # Host 0xFC is reserved for rigd's own preflight reads. main may
         # not exist yet, and SDKs should never consume these probe replies.
         if self.real and f.kind == READ and f.dest == 0xFC:
             return
-        if self.guard.phase != "stopped" and b not in self.disconnected:
+        if self.guard.phase == "running" and b not in self.disconnected:
             try:
                 self.buses.send(False, b, f)
             except OSError:
@@ -230,7 +249,9 @@ class Episode:
     def disconnect(self, b, now):
         # Harbor can destroy main's network namespace before /end arrives.
         self.disconnected.add(b)
-        self.guard.trip("agent bus lost", now, "estop")
+        if self.guard.phase == "running":
+            self.event("agent bus lost", bus=b)
+            self.end()
 
     def advance(self, now):
         if self.ended:
@@ -249,6 +270,9 @@ class Episode:
             self.guard.trip("camera failure", now, "estop")
             if not self.real:
                 raise RuntimeError("camera failed") from self.cameras.error
+        if self.scene and self.guard.termination:
+            self.finish()
+            return
         if self.backend == "sim":
             self.scene.advance(self.guard, self.cameras, now)
         elif self.scene:
@@ -272,17 +296,30 @@ class Episode:
                 if not self.guard.motors[bus, motor].enabled:
                     frame = request(READ, motor, 0xFC, register.to_bytes(8, "little"))
                     self.transmit(bus, frame, now, probe=True)
+        if self.scene and self.guard.termination:
+            self.finish()
+            return
         if self.scene and (
             (self.limit and self.scene.time >= self.limit) or (self.wall_limit and now >= self.wall_limit)
         ):
             self.end()
             return
+        if self.guard.phase in STARTUP:
+            self.guard.startup_ready = (
+                len(self.cameras.ready) == 3
+                and time.monotonic() - min(self.cameras.last_frame.values()) < 1
+            )
         for b, f in self.guard.tick(now):
             if f is not None:
                 self.transmit(b, f, now)
         while self.pending and self.pending[0][0] <= now:
             _, b, reply = heapq.heappop(self.pending)
             self.reply(b, reply, now)
+        if self.guard.termination:
+            self.ending = True
+            if self.scene:
+                self.finish()
+                return
         if self.ending and self.guard.phase == "stopped":
             self.finish()
 
@@ -291,7 +328,12 @@ class Episode:
             return
         self.ending = True
         if self.real:
-            self.guard.trip("episode end", time.monotonic() - self.start, "parking")
+            if self.guard.phase in ("running", *STARTUP):
+                if any(m.enabled for m in self.guard.motors.values()):
+                    self.guard.phase = "holding"
+                    self.guard.protective_hold = True
+                else:
+                    self.guard.phase = "stopped"
         else:
             self.finish()
 
@@ -320,7 +362,8 @@ class Episode:
             seed=self.seed,
             backend=self.backend,
             seconds=self.duration,
-            reward=int(success),
+            # Physical success is the operator's judgment. Trips remain in episode.jsonl.
+            reward=int(success and (self.real or self.guard.termination is None)),
         )
         self.record.publish(result)
         self.result = result

@@ -25,10 +25,14 @@ CONTROL = (
     ("POST", "/end"),
     ("GET", "/result"),
     ("GET", "/log"),
+    ("GET", "/safety"),
     ("POST", "/judge"),
     ("POST", "/reset"),
     ("POST", "/estop"),
     ("POST", "/park"),
+    ("POST", "/hold"),
+    ("POST", "/cancel"),
+    ("POST", "/release"),
 )
 
 
@@ -40,6 +44,7 @@ def sockets(monkeypatch):
         monkeypatch.setenv("RIG_CONTROL_DIR", str(root / "operator"))
         monkeypatch.setenv("RIG_COLLECT_DIR", str(root / "collector"))
         monkeypatch.setenv("RIG_ADMIN_TOKEN", TOKEN)
+        monkeypatch.setenv("RIG_TASK", "lift-tube")
         yield root / "collector/collect.sock"
 
 
@@ -55,16 +60,13 @@ def public(http, method, path, data=None):
 
 def test_public_listener_only_observes_status(tmp_path, sockets):
     http = StatusServer(("127.0.0.1", 0))
-    http.publish(True, "running", [{"reason": "clamp", "bus": 1, "error": "private", "frame": "private"}])
+    http.publish(True)
     owner = Judge(tmp_path)
     with serving(http, owner):
         assert not sockets.exists()  # No collector socket on simulated rigs.
         assert not hasattr(http, "owner")
         assert public(http, "GET", "/health")[0] == 200
-        assert json.loads(public(http, "GET", "/safety")[1]) == {
-            "phase": "running",
-            "events": [{"reason": "clamp", "bus": 1}],
-        }
+        assert public(http, "GET", "/safety")[0] == 403
         for method, path in CONTROL:
             assert public(http, method, path)[0] == 403
         assert public(http, "POST", "/health")[0] == 403
@@ -165,6 +167,7 @@ def test_fake_owner_private_collection_and_reset(tmp_path, sockets):
                 assert time.monotonic() < deadline
                 time.sleep(0.01)
             assert not sockets.exists()
+            assert json.loads(request("safety")[1])["phase"] == "running"
             assert request("result")[0] == 202
             assert public(server.http, "POST", "/end")[0] == 403
             assert request("result")[0] == 202

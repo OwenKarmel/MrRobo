@@ -51,11 +51,12 @@ class ModelPolicy(LLMAgentPolicy):
 
     def bind(self, embodiment_info: EmbodimentInfo) -> None:
         self._public_cameras = None
-        if not embodiment_info.is_simulated or embodiment_info.name not in {
-            "mrrobo_franka",
-            "mrrobo_rebot",
+        if (embodiment_info.is_simulated, embodiment_info.name) not in {
+            (True, "mrrobo_franka"),
+            (True, "mrrobo_rebot"),
+            (False, "mrrobo_rebot_real"),
         }:
-            raise ValueError("expected a simulated MrRobo embodiment")
+            raise ValueError("expected a simulated MrRobo embodiment or the physical ReBot")
         super().bind(embodiment_info)
         if self._adapter is None or frozenset(self._adapter.tools.names) != TOOLS:
             raise ValueError("unexpected Inspect Robots tools")

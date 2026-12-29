@@ -1,0 +1,35 @@
+services:
+  main:
+    build:
+      context: ..
+      dockerfile: docker/inspect-physical.Dockerfile
+      target: main
+    # The client needs owner access to the worker socket with all capabilities dropped.
+    user: "${MRROBO_WORKER_UID:?}:${MRROBO_WORKER_GID:?}"
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on: [inspect]
+    volumes:
+      - policy:/policy:ro
+  inspect:
+    build:
+      context: ..
+      dockerfile: docker/inspect-physical.Dockerfile
+      target: inspect
+    user: "${MRROBO_WORKER_UID:?}:${MRROBO_WORKER_GID:?}"
+    environment:
+      HOME: /tmp
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - policy:/policy
+      - type: bind
+        source: ${MRROBO_BENCH_DIR:?}
+        target: /bench
+        read_only: true
+        bind:
+          create_host_path: false
+volumes:
+  policy: {}

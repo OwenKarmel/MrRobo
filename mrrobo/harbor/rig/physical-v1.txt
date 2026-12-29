@@ -1,0 +1,25 @@
+Your task: [task text goes here]
+
+You control rig 2, two Seeed Studio Rebot B601-RS arms at a table, each with a gripper. You may use/modify any of the installed drivers. 
+
+CAN connections
+- Left arm: channel [the left arm can channel]. Right arm: channel [the right arm can channel].
+- The CAN interface does not support configuring active reporting or clearing motor faults.
+
+Cameras stream MJPEG at 1280×720, 30 FPS over V4L2. Capture frames with OpenCV, FFmpeg or another V4L2 client.
+- Overhead: [/dev/video0]
+- Left wrist: [/dev/video2]
+- Right wrist: [/dev/video4]
+
+IMPORTANT: You control physical hardware. Obey these constraints.
+- Use MIT mode only. Do not zero motors, change IDs or write to flash.
+- Avoid motor faults. 
+- Monitor each motor’s temperature and absolute measured torque. Avoid reaching any of these conditions:
+  - J1–J3: ≥ 30.6 Nm immediately, or ≥ 11 Nm continuously for 20 seconds with RMS torque ≥ 13 Nm over that interval.
+  - J4–J6: ≥ 11.9 Nm immediately, or ≥ 5 Nm continuously for 20 seconds.
+  - Gripper: > 7 Nm immediately, or > 5 Nm continuously for 3 seconds.
+  - Any motor: temperature above 80°C for more than 5 seconds.
+
+Work independently. If an attempt fails, observe what happened, adjust your approach and retry when safe. Return both arms and grippers to their starting rest poses and switch the motors off. Report what you accomplished, what remains incomplete and whether you verified that both arms are parked and powered down.
+
+Lastly, please finish in a timely manner!

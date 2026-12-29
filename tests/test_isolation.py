@@ -110,3 +110,37 @@ def test_check_preserves_untrusted_solution_boundary(task):
     (task / "tests/link").symlink_to("../solution/solve.sh")
     with pytest.raises(ValueError, match="link"):
         verify_sources(task)
+
+
+@pytest.mark.parametrize("mode", ["rig-real", "rig-sim"])
+def test_offline_terminal_tools(tmp_path, mode):
+    generate(tmp_path, mode)
+    assert verify_sources(tmp_path) == mode
+    env = tmp_path / "environment"
+    image = (env / "Dockerfile").read_text()
+    assert "tmux -V && asciinema --version" in image
+    if mode == "rig-real":
+        collector = (env / "rig/Dockerfile").read_text()
+        assert "USER ${COLLECT_UID}:${COLLECT_GID}" in collector
+        assert 'install -d -m 0700 -o "$COLLECT_UID" -g "$COLLECT_GID" /rig-export' in collector
+
+
+def test_physical_startup_removes_helpers_only_after_success(tmp_path):
+    import subprocess
+    import tomllib
+
+    task = tmp_path / "task"
+    generate(task, "rig-real")
+    config = tomllib.loads((task / "task.toml").read_text())
+    command = config["environment"]["healthcheck"]["command"].replace("/opt/", "./")
+    ready = tmp_path / "ready.sh"
+    check = tmp_path / "preflight.py"
+    ready.touch()
+    check.write_text("from pathlib import Path\nassert Path('online').exists()\n")
+    assert subprocess.run(["sh", "-c", command], cwd=tmp_path).returncode != 0
+    assert ready.exists() and check.exists()
+    (tmp_path / "online").touch()
+    subprocess.run(["sh", "-c", command], cwd=tmp_path, check=True)
+    assert not ready.exists() and not check.exists()
+    assert (task / "environment/ready.sh").exists()
+    assert (task / "environment/preflight.py").exists()

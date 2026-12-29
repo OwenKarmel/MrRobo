@@ -9,6 +9,7 @@ import secrets
 import stat
 import subprocess
 import sys
+import time
 import tomllib
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -84,15 +85,94 @@ def _loopback(node: Path) -> bool:
     return "v4l2 loopback" in output.lower()
 
 
+def _virtual_nodes():
+    virtual = Path("/sys/devices/virtual/video4linux")
+    return sorted(
+        (p for p in virtual.glob("video*") if p.name[5:].isdigit()),
+        key=lambda p: int(p.name[5:]),
+    )
+
+
+def ensure_camera_pool(env):
+    """Provision a cold host after attendance and sudo authorization."""
+    configured = env.get("RIG_CAMERA_POOL", "").strip()
+    if _virtual_nodes() or Path("/sys/module/v4l2loopback").exists():
+        # Never unload an active driver or redirect an existing assignment.
+        return camera_pool(env)
+
+    def available(number):
+        return not (Path(f"/dev/video{number}").is_symlink()
+                    or Path(f"/dev/video{number}").exists()
+                    or Path(f"/sys/class/video4linux/video{number}").exists())
+
+    if configured:
+        # Only recreate a single explicit numeric triple. Custom pools are
+        # managed externally and validated by the normal lease checks.
+        if not re.fullmatch(r"/dev/video(0|[1-9][0-9]{0,2})(,/dev/video(0|[1-9][0-9]{0,2})){2}", configured):
+            return camera_pool(env)
+        numbers = [int(path.removeprefix("/dev/video")) for path in configured.split(",")]
+        require(len(set(numbers)) == 3 and all(n < 256 and available(n) for n in numbers),
+                "Configured virtual camera numbers are in use or invalid")
+    else:
+        numbers = []
+        for n in range(12, 256, 2):
+            if available(n):
+                numbers.append(n)
+                if len(numbers) == 3:
+                    break
+        require(len(numbers) == 3, "No free video numbers for three virtual cameras")
+
+    command = [
+        "/usr/sbin/modprobe", "v4l2loopback", "devices=3",
+        "video_nr=" + ",".join(map(str, numbers)), "exclusive_caps=1,1,1",
+        "card_label=C270 HD WEBCAM,C270 HD WEBCAM,C270 HD WEBCAM",
+    ]
+    if os.geteuid() != 0:
+        command[:0] = ["/usr/bin/sudo", "-n", "--"]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"Virtual camera setup failed · {exc}") from exc
+    require(result.returncode == 0,
+            "Cannot load v4l2loopback · " + (result.stderr.strip() or "check sudo and the installed module"))
+    expected = [f"/dev/video{n}" for n in numbers]
+    deadline = time.monotonic() + 5
+    while True:
+        nodes = {node.name for node in _virtual_nodes()}
+        if all(
+            Path(path).name in nodes and Path(path).is_char_device()
+            and os.access(path, os.R_OK | os.W_OK)
+            for path in expected
+        ):
+            return camera_pool(env)
+        require(time.monotonic() < deadline, "Virtual cameras missing or inaccessible · " + ", ".join(expected))
+        time.sleep(0.1)
+
+
+def camera_pool(env):
+    """Prefer assigned triples. Never infer a pool from physical webcams."""
+    configured = env.get("RIG_CAMERA_POOL", "").strip()
+    if configured:
+        return [triple.split(",") for triple in configured.split()]
+    nodes = _virtual_nodes()
+    if len(nodes) != 3:
+        raise ValueError(
+            f"Need 3 virtual cameras (found {len(nodes)}). "
+            "Load v4l2loopback or set RIG_CAMERA_POOL to an assigned triple."
+        )
+    # The lease still checks device identities and the V4L2 driver.
+    return [[f"/dev/{node.name}" for node in nodes]]
+
+
 @contextmanager
 def cameras(env: dict, direct: bool):
     """Lock by device identity. Keep a durable marker until teardown is confirmed."""
-    root = Path(env.get("RIG_CAMERA_LOCK_DIR", "/run/lock/rigd"))
-    root.mkdir(parents=True, mode=0o700, exist_ok=True)
     if direct:
         choices = [[env[k] for k in ("RIG_TOP", "RIG_LEFT", "RIG_RIGHT")]]
     else:
-        choices = [triple.split(",") for triple in env["RIG_CAMERA_POOL"].split()]
+        choices = camera_pool(env)
+    root = Path(env.get("RIG_CAMERA_LOCK_DIR", "/run/lock/rigd"))
+    root.mkdir(parents=True, mode=0o700, exist_ok=True)
     problems = []
     for triple in choices:
         with ExitStack() as stack:
@@ -123,16 +203,28 @@ def cameras(env: dict, direct: bool):
     raise RuntimeError(f"No suitable free camera triple ({', '.join(problems)})")
 
 
-def main(hardware: str, path: str, *args: str) -> None:
+def main(hardware: str, path: str, *args: str, expected: str | None = None) -> None:
     engine, flags = options(list(args))
     task = Path(path).absolute()
     mode = verify_sources(task)
-    require(mode.startswith("rig-"), "expected a generated Rigd task")
+    if expected is not None:
+        require(mode == expected and mode in ("rig-real", "rig-sim", "inspect-robots"), "backend changed since review")
+    else:
+        require(mode.startswith("rig-"), "expected a generated Rigd task")
     version = subprocess.check_output(["harbor", "--version"], text=True).strip()
     require(version == "0.30.0", "expected Harbor 0.30.0")
     trial = uuid4().hex
     env = dict(os.environ, HARBOR_VERSION=version, RIG_ENGINE=engine, RIG_TRIAL=trial)
     logs = Path(env.get("RIG_LOG", "runs/rigd")).resolve()
+    if mode == "inspect-robots":
+        env["MRROBO_ORACLE"] = "0"
+        subprocess.run(["harbor", "run", "-p", str(task), "-e", engine, *flags, "-n", "1", "-k", "1"],
+                       env=env, check=True)
+        return
+    if mode == "rig-real":
+        from .bench_devices import launch_env
+
+        env.update(launch_env(mode))
     if mode in {"rig-real", "rig-direct"}:
         metadata = tomllib.loads((task / "task.toml").read_text())["metadata"]
         env["RIG_TASK"] = metadata["rig_task"]
@@ -147,7 +239,14 @@ def main(hardware: str, path: str, *args: str) -> None:
     with ExitStack() as stack:
         if "RIG_CAM_TOP" in (task / "environment/docker-compose.yaml").read_text():
             stack.enter_context(cameras(env, direct=mode == "rig-direct"))
-        subprocess.run(command, env=env, check=True)
+        try:
+            subprocess.run(command, env=env, check=True)
+        except subprocess.CalledProcessError:
+            # A confirmed operator quit ends rigd before Harbor. Still run
+            # the lease's independent container check before clearing it.
+            if not (mode == "rig-real" and env.get("RIG_CONTROL_DIR")
+                    and (Path(env["RIG_CONTROL_DIR"]) / "disabled").is_file()):
+                raise
 
 
 if __name__ == "__main__":

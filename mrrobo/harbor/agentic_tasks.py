@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from mrrobo.harbor import physical_prompt
 from mrrobo.harbor.hardware_collector import hardware_collector
 from mrrobo.harbor.isolation import (
     camera_environment,
@@ -17,8 +18,9 @@ from mrrobo.harbor.isolation import (
     write_verifier,
 )
 from mrrobo.rigd.geometry import LIMITS, Layout
-from mrrobo.rigd.scene import TASKS
+from mrrobo.rigd.scene import SIM_INSTRUCTIONS, TASKS, valid_task_name
 
+DEVICE_NOTICE = "\n\nRead /workspace/AGENTS.md for device details.\n"
 HERE = Path(__file__).parent
 TEMPLATES = HERE / "rig"
 ASSETS = """FROM node:22-bookworm AS assets
@@ -76,11 +78,20 @@ def _droid_files(path, src, scene, mjpeg_devices):
     )
 
 
-def generate(path, variant, task="touch", *, url=None, instruction=None, cpu_only=False,
+def generate(path, variant, task=None, *, url=None, instruction=None, cpu_only=False,
              droid_scene=None, wall_limit=None, mjpeg_devices=False):
     direct = variant == "rig-direct"
     real = variant == "rig-real" or direct
     isaac = variant == "rig-sim"
+    if real:
+        from .physical_tasks import PROMPTS
+
+        if task is None:
+            task = "lift-tube"
+        if instruction is None:
+            instruction = PROMPTS.get(task)
+    elif task is None:
+        task = "touch"
     if mjpeg_devices and not isaac:
         raise ValueError("MJPEG devices are simulation-only")
     layout = Layout()
@@ -104,8 +115,10 @@ def generate(path, variant, task="touch", *, url=None, instruction=None, cpu_onl
         raise ValueError("expected a positive finite wall limit on rig-sim")
     if cpu_only and variant != "rig-fake":
         raise ValueError("CPU-only is for rig-fake")
-    if variant not in ("rig-sim", "rig-real", "rig-direct", "rig-fake") or task not in TASKS:
+    if variant not in ("rig-sim", "rig-real", "rig-direct", "rig-fake") or not (valid_task_name(task) if real else task in TASKS):
         raise ValueError("unknown rig or task")
+    if real and not (instruction and instruction.strip()):
+        raise ValueError("provide --instruction for a custom physical task")
     # Legacy hardware URLs are validated but never placed on the agent network.
     if real and url:
         parsed = urlsplit(url or "")
@@ -128,9 +141,13 @@ def generate(path, variant, task="touch", *, url=None, instruction=None, cpu_onl
     if (path / "solution/solve.sh").exists() and task != "touch":
         raise ValueError("choose a new path to avoid a stale reference solution")
     (path / "tests").mkdir(exist_ok=True)
-    (path / "instruction.md").write_text(
-        (instruction or TASKS[task]) + "\n\nRead /workspace/AGENTS.md for device details.\n"
+    physical = variant == "rig-real"
+    prompt = (
+        physical_prompt.render(instruction)
+        if physical
+        else (instruction if real else instruction or TASKS[task]) + DEVICE_NOTICE
     )
+    (path / "instruction.md").write_text(prompt, encoding="utf-8")
     verifier = (TEMPLATES / "verify.sh").read_text().replace("__RIG_BACKEND__", repr(variant[4:]))
     verifier = verifier.replace("__RIG_TASK__", repr(droid_scene.task_name if droid_scene else task))
     write_verifier(path / "tests", verifier)
@@ -139,8 +156,13 @@ def generate(path, variant, task="touch", *, url=None, instruction=None, cpu_onl
         shutil.copyfile(TEMPLATES / "touch.sh", path / "solution/solve.sh")
     video = "none" if cpu_only else "streams" if mjpeg_devices else "native"
     health = f"python3 -I -S /opt/preflight.py {variant} {video}"
+    if variant == "rig-real":
+        # Keep preflight available until the final successful startup check.
+        health += " && rm -f /opt/ready.sh && rm /opt/preflight.py"
     collect = "python -I -S /srv/collect.py" if real else "python -m mrrobo.rigd collect"
     task_label = f'rig_task = "{task}"\n' if real else ""
+    if physical:
+        task_label += f"prompt_version = \"{physical_prompt.VERSION}\"\n"
     (path / "task.toml").write_text(f'''schema_version = "1.4"
 [metadata]
 category = "robotics"
@@ -168,29 +190,31 @@ timeout_sec = {390 if real else 90}
 service = "rig"
 source = "/rig-export"
 ''')
-    safety = "" if real else " See http://127.0.0.1:7400/safety for events."
-    cameras = (
-        "No cameras in this CPU smoke test."
-        if cpu_only
-        else (
-            "C270 top, left and right on /dev/video0, /dev/video2 and /dev/video4. "
-            "Use MJPEG 1280×720 at 30 fps. Camera controls are locked. "
-            "The RS URDF is /opt/rebot/urdf/RS/urdf/ReBot_Arm_RS.urdf."
-        )
-    )
-    protection = (
-        "Direct supervised operation. Only scan, MIT, enable and stop pass. No watchdog, soft limits, or collision guards. Never stop an unsupported arm."
-        if direct
-        else f"Zeroing, ID changes, flash and mode changes are locked. Avoid disabling away from rest. Command silence does not trigger a hold by default. Keep commands within mechanical limits and avoid collisions. Any motor fault, or one motor above 80 °C for more than 5 s, parks and disables both arms and locks out commands for the rest of the episode.{safety}"
-    )
-    if mjpeg_devices:
+    if physical:
+        (env / "AGENTS.md").unlink(missing_ok=True)
+    else:
         cameras = (
-            "Top, left and right are raw MJPEG pipes /dev/video0, /dev/video2 and /dev/video4 "
-            "(1280×720, one reader each, variable rate). Use ffmpeg -f mjpeg, not V4L2 ioctls. "
-            "Snapshots: /cameras/{top,left,right}.jpg. "
-            "The RS URDF is /opt/rebot/urdf/RS/urdf/ReBot_Arm_RS.urdf."
+            "No cameras in this CPU smoke test."
+            if cpu_only
+            else (
+                "C270 top, left and right on /dev/video0, /dev/video2 and /dev/video4. "
+                "Use MJPEG 1280×720 at 30 fps. Camera controls are locked. "
+                "The RS URDF is /opt/rebot/urdf/RS/urdf/ReBot_Arm_RS.urdf."
+            )
         )
-    (env / "AGENTS.md").write_text(f"""# Bimanual reBot B601-RS
+        protection = (
+            "Direct supervised operation. Only scan, MIT, enable and stop pass. No watchdog, soft limits, or collision guards. Never stop an unsupported arm."
+            if direct
+            else f"Zeroing, ID changes, flash and mode changes are locked. Avoid disabling away from rest. Command silence does not trigger a hold by default. Keep commands within mechanical limits and avoid collisions. {SIM_INSTRUCTIONS}"
+        )
+        if mjpeg_devices:
+            cameras = (
+                "Top, left and right are raw MJPEG pipes /dev/video0, /dev/video2 and /dev/video4 "
+                "(1280×720, one reader each, variable rate). Use ffmpeg -f mjpeg, not V4L2 ioctls. "
+                "Snapshots: /cameras/{top,left,right}.jpg. "
+                "The RS URDF is /opt/rebot/urdf/RS/urdf/ReBot_Arm_RS.urdf."
+            )
+        (env / "AGENTS.md").write_text(f"""# Bimanual reBot B601-RS
 SocketCAN can0 drives the left arm and can1 the right at 1 Mbps.
 Use extended RobStride private frames, host 0xFD, MIT mode only.
 IDs 1–3 are RS06, 4–6 RS00, and 7 the RS00 gripper.
@@ -205,6 +229,8 @@ The table is z={table_z} with +x forward, +y left and +z up.
         if cpu_only
         else ASSETS + (TEMPLATES / "main.Dockerfile").read_text()
     )
+    if not physical and not cpu_only:
+        dockerfile = dockerfile.replace("COPY ready.sh", "COPY AGENTS.md .\nCOPY ready.sh")
     (env / "Dockerfile").write_text(dockerfile + "COPY preflight.py /opt/preflight.py\n")
     shutil.copyfile(HERE / "preflight.py", env / "preflight.py")
     (env / ".dockerignore").write_text("rig/\nbus/\n")
@@ -310,7 +336,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("variant", choices=("rig-sim", "rig-real", "rig-direct", "rig-fake"))
     p.add_argument("path", type=Path)
-    p.add_argument("--task", choices=TASKS, default="touch")
+    p.add_argument("--task")
     p.add_argument("--url")
     p.add_argument("--instruction")
     p.add_argument("--mjpeg-devices", action="store_true")

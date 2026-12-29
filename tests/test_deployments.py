@@ -63,7 +63,10 @@ def rendered(tmp_path_factory):
     ("rig-fake", "rig", ("command", 4), "--other"),
     ("rig-fake", "main", ("devices", 1, "source"), "/dev/video12"),
     ("rig-real", "main", ("network_mode",), "service:rig"),
+    ("rig-real", "rig", ("build", "args", "COLLECT_UID"), "0"),
+    ("rig-direct", "rig", ("build", "args", "COLLECT_GID"), "0"),
     ("rig-real", "rig", ("volumes", 0, "read_only"), False),
+    ("rig-real", "rig", ("volumes", 0, "bind"), {"propagation": "rshared"}),
     ("rig-direct", "rig", ("volumes", 0, "source"), "/operator"),
     ("rig-direct", "main", ("environment", "RIG_ADMIN_TOKEN"), "secret"),
 ])

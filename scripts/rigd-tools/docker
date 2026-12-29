@@ -1,0 +1,4 @@
+#!/bin/sh
+# Host-only Docker client for an attended physical trial. Keep the controller,
+# model bridge and Harbor unprivileged. Preserve only Compose substitutions.
+exec /usr/bin/sudo -n --preserve-env=MRROBO_WORKER_UID,MRROBO_WORKER_GID,MRROBO_BENCH_DIR,CONTEXT_DIR,MAIN_IMAGE_NAME,PREBUILT_IMAGE_NAME,CPUS,MEMORY,HARBOR_CONTAINER_NAME,RIG_CAM_TOP,RIG_CAM_LEFT,RIG_CAM_RIGHT,RIG_COLLECT_DIR,RIG_TRIAL,RIG_ID_0,RIG_ID_2,RIG_ID_4,RIG_PATH_0,RIG_PATH_2,RIG_PATH_4 -- /usr/bin/docker "$@"

@@ -88,9 +88,9 @@ def validate(task: Path) -> str:
     if inspect:
         require(server["volumes"] == ["policy:/policy"], "unexpected Inspect mount")
     elif hardware:
-        from mrrobo.rigd.scene import TASKS
+        from mrrobo.rigd.scene import valid_task_name
 
-        require(config["metadata"].get("rig_task") in TASKS, "missing hardware task")
+        require(valid_task_name(config["metadata"].get("rig_task")), "missing hardware task")
         require(server["volumes"] == ["${RIG_COLLECT_DIR:?}:/run/rigd:ro"], "unexpected collector mount")
     else:
         helper = compose["services"]["bus"]

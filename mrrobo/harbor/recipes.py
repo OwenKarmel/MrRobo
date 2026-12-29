@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 import yaml
 
 from mrrobo.embodiments.scene_spec import SceneSpec
+from mrrobo.harbor import physical_prompt
 from mrrobo.harbor.isolation import require, validate
 
 
@@ -35,13 +36,20 @@ def _regenerate(task: Path, mode: str, fresh: Path) -> None:
         )
         return
 
-    from mrrobo.harbor.agentic_tasks import generate
+    from mrrobo.harbor.agentic_tasks import DEVICE_NOTICE, generate
 
     args = services["rig"].get("command", [])
     require(isinstance(args, list) and all(isinstance(v, str) for v in args), "invalid rig command")
     options = {}
     if mode in {"rig-direct", "rig-real"}:
-        options["task"] = tomllib.loads((task / "task.toml").read_text())["metadata"]["rig_task"]
+        metadata = tomllib.loads((task / "task.toml").read_text())["metadata"]
+        prompt = (task / "instruction.md").read_text(encoding="utf-8")
+        if mode == "rig-real":
+            require(metadata.get("prompt_version") == physical_prompt.VERSION, "stale physical prompt version")
+            options["instruction"] = physical_prompt.task_text(prompt)
+        else:
+            options["instruction"] = prompt.removesuffix(DEVICE_NOTICE)
+        options["task"] = metadata["rig_task"]
     if "--task" in args:
         options["task"] = args[args.index("--task") + 1]
     if "--droid-scene" in args:

@@ -124,8 +124,9 @@ def test_wrong_device_types_and_duplicate_nodes(lease, monkeypatch):
 
 
 def test_hardware_label_matches_task(lease, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     task = tmp_path / "task"
-    generate(task, "rig-real", "block_in_bin")
+    generate(task, "rig-real", "uncap-bottle")
     for k, v in lease.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setenv("RIG_LOG", str(tmp_path / "recordings"))
@@ -136,4 +137,101 @@ def test_hardware_label_matches_task(lease, tmp_path, monkeypatch):
     launch.main("hardware-stub", str(task), "-a", "oracle")
     [(cmd, kwargs)] = commands
     assert cmd[:2] == ["hardware-stub", str(task)]
-    assert kwargs["env"]["RIG_TASK"] == "block_in_bin"
+    assert kwargs["env"]["RIG_TASK"] == "uncap-bottle"
+
+
+@pytest.mark.parametrize("tripped,matched", [(True, True), (False, True), (True, False)])
+def test_watch_only_stops_the_tripped_trial(monkeypatch, tripped, matched):
+    import json
+    from unittest.mock import Mock
+
+    from mrrobo.harbor import rig_watch
+
+    container = "a" * 64
+    monkeypatch.setenv("RIG_ADMIN_TOKEN", "test")
+    body = json.dumps({"task_ended": True, "termination": {"reason": "fault"} if tripped else None})
+    monkeypatch.setattr(rig_watch, "local_request", Mock(return_value=(200, body)))
+    monkeypatch.setattr(rig_watch.subprocess, "check_output", Mock(return_value=container if matched else "b"*64))
+    stop = Mock()
+    monkeypatch.setattr(rig_watch.subprocess, "run", stop)
+    rig_watch.watch("docker", container, "trial")
+    if tripped and matched:
+        assert stop.call_args.args[0] == ["docker", "stop", "--time", "0", container]
+    else:
+        stop.assert_not_called()
+
+
+def test_pool_autodetect_only_virtual_and_keep_driver_check(lease, monkeypatch):
+    del lease["RIG_CAMERA_POOL"]
+    nodes = []
+    def virtual(root, pattern):
+        assert str(root) == "/sys/devices/virtual/video4linux"
+        return iter(nodes)
+    monkeypatch.setattr(Path, "glob", virtual)
+    with pytest.raises(ValueError, match="v4l2loopback"):
+        launch.camera_pool(lease)
+    nodes.extend(map(Path, ("video16","video8","video12")))
+    assert launch.camera_pool(lease) == [["/dev/video8","/dev/video12","/dev/video16"]]
+    monkeypatch.setattr(launch,"_video",lambda p:(Path(p),os.makedev(81,int(p[10:]))))
+    monkeypatch.setattr(launch,"_loopback",lambda _:False)
+    with pytest.raises(RuntimeError, match="loopback"), launch.cameras(lease, direct=False):
+        pytest.fail("unverified virtual device")
+    nodes.append(Path("video20"))
+    with pytest.raises(ValueError,match="RIG_CAMERA_POOL"):
+        launch.camera_pool(lease)
+    assert launch.camera_pool({"RIG_CAMERA_POOL":"a,b,c"}) == [["a","b","c"]]
+
+
+def test_rig_real_reports_host_requirements(monkeypatch):
+    from mrrobo.harbor import backends
+    monkeypatch.delenv("RIG_CAMERA_POOL", raising=False)
+    monkeypatch.delenv("RIG_ENGINE", raising=False)
+    monkeypatch.setattr(backends.shutil,"which", lambda _:None)
+    monkeypatch.setattr(os,"geteuid",lambda:1000)
+    monkeypatch.setattr(Path, "glob", lambda *args: iter(()))
+    message = backends.missing("rig-real",[])
+    assert "docker" in message and "v4l2loopback" not in message
+    assert "Docker Compose" in backends.missing("inspect-real",[])
+    monkeypatch.setattr(backends.shutil, "which", lambda _: "/usr/bin/docker")
+    assert not backends.missing("inspect-real", [])
+    assert not backends.missing("rig-real", [])
+
+
+@pytest.mark.parametrize("setting,numbers", [
+    ("", "12,16,18"),
+    ("/dev/video20,/dev/video22,/dev/video24", "20,22,24"),
+])
+def test_create_cameras_after_boot(monkeypatch, setting, numbers):
+    nodes = []
+    calls = []
+    monkeypatch.setattr(launch, "_virtual_nodes", lambda: nodes)
+    monkeypatch.setattr(Path, "exists", lambda p: str(p) == "/dev/video14")
+    monkeypatch.setattr(Path, "is_symlink", lambda p: False)
+    monkeypatch.setattr(Path, "is_char_device", lambda p: True)
+    monkeypatch.setattr(os, "access", lambda *args: True)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+
+    def load(command, **kwargs):
+        calls.append(command)
+        nodes.extend(Path("video" + n) for n in numbers.split(","))
+        return subprocess.CompletedProcess(command, 0, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", load)
+    env = {"RIG_CAMERA_POOL": setting}
+    expected = [["/dev/video" + n for n in numbers.split(",")]]
+    assert launch.ensure_camera_pool(env) == expected
+    assert launch.ensure_camera_pool(env) == expected
+    assert len(calls) == 1
+    assert calls[0][:5] == ["/usr/bin/sudo", "-n", "--", "/usr/sbin/modprobe", "v4l2loopback"]
+    assert "video_nr=" + numbers in calls[0]
+    assert "exclusive_caps=1,1,1" in calls[0]
+
+
+def test_camera_setup_failure(monkeypatch):
+    monkeypatch.setattr(launch, "_virtual_nodes", lambda: [])
+    monkeypatch.setattr(Path, "exists", lambda p: False)
+    monkeypatch.setattr(Path, "is_symlink", lambda p: False)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(
+        a, 1, stderr="Module not found"))
+    with pytest.raises(ValueError, match="Module not found"):
+        launch.ensure_camera_pool({})

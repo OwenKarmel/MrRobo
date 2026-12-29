@@ -26,6 +26,7 @@ import json
 import os
 import shlex
 import uuid
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -36,6 +37,7 @@ from harbor.models.agent.context import AgentContext
 
 from mrrobo.harbor.inspect_channel import FRAME, MAX_REPLY, chat_post, episode_key
 from mrrobo.harbor.isolation import validate
+from mrrobo.harbor.trace import record_turn as _record_turn
 
 
 async def _completion(client: httpx.AsyncClient, base_url: str, key: str, request: dict) -> bytes:
@@ -125,6 +127,8 @@ class MrroboAgent(BaseAgent):
         key = episode_key(label, project)
         settings = {"agent": agent, "seed": seed}
         reply = b"null"
+        trace = os.getenv("MRROBO_CONSOLE_TRACE")
+        steps = []
         async with httpx.AsyncClient(timeout=agent["timeout_s"], trust_env=False) as client:
             while True:
                 if len(reply) >= MAX_REPLY:
@@ -148,4 +152,6 @@ class MrroboAgent(BaseAgent):
                 if request is None:
                     break
                 reply = await _completion(client, base_url, key, request)
+                if trace:
+                    _record_turn(Path(trace), steps, reply)
         context.metadata = {**(context.metadata or {}), "episode_exit_code": 0, "episode_key": key}

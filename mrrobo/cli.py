@@ -120,7 +120,30 @@ def cmd_worker(args: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    import os
+    import sys
+
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "--graphics":
+        import shutil
+
+        local = Path.home() / ".local/opt/mrrobo-kitty/usr/bin/kitty"
+        kitty = shutil.which("kitty") or (str(local) if local.is_file() else None)
+        if not kitty:
+            raise SystemExit("Install Kitty to open a graphics terminal.")
+        os.execv(kitty, [kitty, "--config", "NONE", "--title", "MrRobo",
+                         "--override", "initial_window_width=120c",
+                         "--override", "initial_window_height=40c",
+                         "--override", "remember_window_size=no",
+                         sys.executable, "-m", "mrrobo.cli", *argv[1:]])
+    if not argv:
+        root = Path(__file__).resolve().parents[1]
+        from mrrobo.harbor.physical_tasks import initialize
+
+        default = os.environ.get("MRROBO_TASK") or initialize(root / "build/rig/physical")
+        argv = ["ui", str(default or root / "harbor/droid/banana_on_plate")]
     parser = argparse.ArgumentParser(prog="mrrobo")
+    parser.add_argument("--graphics", action="store_true", help="open MrRobo in Kitty with inline camera photos")
     sub = parser.add_subparsers(dest="command", required=True)
 
     def droid_flags(p: argparse.ArgumentParser) -> None:
@@ -168,6 +191,11 @@ def main(argv: list[str] | None = None) -> None:
                        add_help=False)
     p.add_argument("rest", nargs=argparse.REMAINDER)
     p.set_defaults(fn=lambda a: __import__("mrrobo.train.droid_pipeline", fromlist=["main"]).main(a.rest))
+
+    p = sub.add_parser("ui", help="review and supervise a guarded Harbor hardware trial")
+    p.add_argument("task")
+    p.add_argument("rest", nargs=argparse.REMAINDER)
+    p.set_defaults(fn=lambda a: __import__("mrrobo.harbor.console", fromlist=["main"]).main([a.task, *a.rest]))
 
     p = sub.add_parser("rigd", help="robot server for agent harnesses (serve, reset, park, judge, estop)", add_help=False)
     p.add_argument("rest", nargs=argparse.REMAINDER)
